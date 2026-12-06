@@ -13,4 +13,4 @@ AIエージェントが参加する経済で、各自が欲求・興味・条件
 | `research/tools-vetting.md` | 使う候補のプラグイン・スキルの確認状況 |
 | `sim/`, `tests/` | シミュレーションの土台と、そのテスト |
 
-状態（2026-12-06）：段階1の文献調査を終えた（`research/stage1-intent/literature/`）。シミュレーションの土台に7つの軸（好みのばらつきと利幅、条件の次元と必須条件、組み合わせ、時期と減衰、宣言の誤差と手間、プライバシー費用、solver の数）とインテント型（solver）を実装し、条件を組み合わせて回せるようにした（`research/stage1-intent/sim-design.md`）。実験の結果はまだ無い。
+状態（2026-12-06）：段階1の文献調査を終えた（`research/stage1-intent/literature/`）。シミュレーションの土台に7つの軸（好みのばらつきと利幅、条件の次元と必須条件、組み合わせ、時期と減衰、宣言の誤差と手間、プライバシー費用、solver の数）とインテント型（solver）を実装し、条件を組み合わせて回せるようにした（`research/stage1-intent/sim-design.md`）。最初の掃引（1軸ずつ＋仮説ごとの2軸）の結果と考察は `research/stage1-intent/results/2026-12-06-sweeps/` と `plan.md` の C・D。
