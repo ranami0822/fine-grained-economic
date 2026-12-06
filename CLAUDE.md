@@ -24,5 +24,16 @@
 - 実行：`python -m pytest tests -q`（土台のテスト）
 - 依存：`pip install -r requirements.txt`
 
+### ライブラリ選定（2026-12-06 決定）
+基準：依存を増やさない／seed で再現できる／仕組みの中身を自分で制御できる（mechanism の違いを比べる研究なので、ライブラリに仕組みを隠さない）。
+
+- **今使う**：numpy、scipy（最適割当は `scipy.optimize.linear_sum_assignment`）、pytest。
+- **足す条件（条件を満たしたときだけ足し、足したらこの表と `requirements.txt` を更新する）**
+  - バンドル（組合せ）の勝者決定：まず `scipy.optimize.milp`。大きくなって遅いと測れたら OR-Tools に移る。
+  - 段階2の「全員が同じ嘘」の均衡：まず自前の best-response 確認（numpy）。報酬表が小さいゲームになったら nashpy。
+  - Mesa：段階1では入れない。段階2で繰り返しの動的な場面（評価の蓄積、偽アカウントの作り直し）を扱う設計になった時点で、入れるかを決める。
+- **見送り**：simpy（連続時間の出来事は今の問いに要らない）、cvxpy（連続の最適化向けで、ここは離散の割当）、open_spiel（重く過剰）、networkx（scipy で足りる範囲では要らない）。
+- 注：上の「見送り」「足す条件」は設計上の判断（考察）。各ライブラリが `pip install` できることは 2026-12-06 に dry-run で確認したが、動作は未検証。
+
 ## 外部ツール（プラグイン・スキル）
 - 中身を確認する前は「未確認」として扱い、入れない。状況は `research/tools-vetting.md`。
