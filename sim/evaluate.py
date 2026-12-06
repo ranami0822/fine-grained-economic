@@ -13,7 +13,7 @@ from __future__ import annotations
 import numpy as np
 
 from .engine import Trade, participant_costs, solver_cost
-from .scenario import Scenario, check_implemented
+from .scenario import Scenario, axis_is_off, check_implemented
 from .solve import solve_buyer_item, solve_exact
 from .world import World
 
@@ -46,6 +46,11 @@ def evaluate(world: World, scenario: Scenario, trades: list[Trade],
              mechanism: str | None = None, seed: int | None = None) -> dict[str, float]:
     """指標。world は本当の値。mechanism="intent" なら seed（intent に渡したもの）が要る。"""
     check_implemented(scenario)
+    if mechanism is None:
+        on = [a for a in ("declare", "privacy", "solvers") if not axis_is_off(scenario, a)]
+        if on:
+            raise ValueError(f"軸 {', '.join(on)} が入のときは mechanism が要る"
+                             "（省くと費用が 0 になり、インテント型が有利に見える）")
     if mechanism == "intent":
         if seed is None:
             raise ValueError('mechanism="intent" の評価には seed が要る（宣言の費用・参加の再計算）')

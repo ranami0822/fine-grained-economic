@@ -172,12 +172,15 @@ class World:
         """入札候補：この世界の値で余剰が正の候補。
 
         単品の買い手：（買い手、品）、行優先の順。組の買い手：欲しい各種類で単品の余剰
-        （v − 不満 − 費用、使える品だけ）が大きい上位 M 品の直積（M^k 通り）。単品の候補の後に、
+        （v − 不満 − 費用、使える品だけ）が大きい上位 M 品（到着期に固定。下記）の直積（M^k 通り）。単品の候補の後に、
         買い手の昇順で並べる。品のタプルは種類の昇順。
         M=0（打ち切りなし）で組の買い手がいるときは列挙しない（solve.solve_buyer_item を使う）。
         軸4：at=None は各候補を最も早い取引可能期で評価し、期限を過ぎる候補は除く（比較の上限）。
         at=t は期 t にいる買い手と出品済みの品だけ、期 t の値で（オンライン）。buyers・items（bool）は
-        さらに絞る（未成立の買い手、残っている品）。組の上位 M 品は、使える品の中から選ぶ。
+        さらに絞る（未成立の買い手、残っている品）。組の上位 M 品は、買い手の到着期 a_i に、その時点で
+        出品済み（listed ≤ a_i）の使える品の中から1回だけ選んで固定する（設計 §4 軸3 の追記）。
+        後から出品された品や、売れた品の代わりは候補に入らない。組は、固定した候補のうち、
+        いま取れる品（at や items で絞った後）だけで作れるものを使う。
         """
         period, valid = self.pair_periods(at)
         if buyers is not None:
@@ -194,11 +197,13 @@ class World:
         for i in np.flatnonzero(self.is_bundle):
             top = []
             for tau in np.flatnonzero(self.want[i]):
-                cand = np.flatnonzero((self.item_type == tau) & ok[i] & valid[i])
+                cand = np.flatnonzero((self.item_type == tau) & ok[i] & (self.listed <= self.arrive[i]))
                 score = -pen[i, cand] - self.c[cand]
                 top.append(cand[np.argsort(-score, kind="stable")[:self.bundle_candidates]])
             for combo in itertools.product(*top):
                 combo = tuple(int(j) for j in combo)
+                if not valid[i, list(combo)].all():
+                    continue
                 t = self.earliest_period(i, combo) if at is None else at
                 surplus = (self._bundle_value(i, combo, pen, ok, self.decay_factor(i, t))
                            - float(self.c[list(combo)].sum()))

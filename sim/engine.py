@@ -183,7 +183,7 @@ def participant_costs(world: World, scenario: Scenario, seed: int
 def declare(world: World, scenario: Scenario, seed: int) -> World:
     """インテント型で、買い手の宣言を通した世界（solver が見る値）。設計 §4 軸5・軸6。
 
-    軸5：乱数列 [seed, 5] から t̂ = 丸め(clip(t + σz, 0, 1))、ŵ = w·exp(σz')、v̂ = v·exp(σz'')
+    軸5：乱数列 [seed, 5] から v̂ の雑音を、次元ごとの [seed, 5, d] から t̂ = 丸め(clip(t + σz, 0, 1))、ŵ = w·exp(σz')、v̂ = v·exp(σz'')
     （z は標準正規。σ=0 なら引かない）。L ≥ 1 なら t̂ を [0,1] の L 等分の区間の中央に丸める。
     必須条件も t̂ で判定される。軸6：明かさない次元（番号の大きい方から D − r_i 個）は
     重み 0・必須でない、として宣言する。r_i = 0 の買い手は参加しない（intent が除く）。
@@ -197,11 +197,13 @@ def declare(world: World, scenario: Scenario, seed: int) -> World:
         return world
     v, t, w, hard = world.v, world.t, world.w, world.hard
     if sc.declare_noise > 0:
-        rng = np.random.default_rng([seed, DECLARE_STREAM])
         sigma = sc.declare_noise
-        z_t = rng.standard_normal(t.shape)
-        z_w = rng.standard_normal(w.shape)
-        z_v = rng.standard_normal(v.shape)
+        z_v = np.random.default_rng([seed, DECLARE_STREAM]).standard_normal(v.shape)
+        z_t, z_w = np.empty(t.shape), np.empty(w.shape)
+        for d in range(world.spec_dims):  # 次元ごとの乱数列：D を変えても v̂ と次元0は変わらない
+            rng_d = np.random.default_rng([seed, DECLARE_STREAM, d])
+            z_t[:, d] = rng_d.standard_normal(t.shape[0])
+            z_w[:, d] = rng_d.standard_normal(w.shape[0])
         t = np.clip(t + sigma * z_t, 0.0, 1.0)
         w = w * np.exp(sigma * z_w)
         v = v * np.exp(sigma * z_v)
