@@ -8,7 +8,8 @@ import numpy as np
 import pytest
 
 from sim.need import (NEED_MECHANISMS, NeedScenario, NeedWorld, allocate, gini, make_need_world,
-                      need_evaluate, need_solver, price_weights, water_fill)
+                      need_evaluate, need_solver, price_weights, water_fill, wealth_after,
+                      wealth_before)
 from sim.need_experiment import grid, run, write_csv
 
 SMALL = NeedScenario(n_buyers=20, n_sellers=10)
@@ -280,3 +281,31 @@ def test_experiment_rows_and_csv(tmp_path):
         grid(SMALL, {"no_such_param": [1]})
     with pytest.raises(ValueError):
         run(scs, ["fcfs"], [0])
+
+
+# ---- §3.3 貧富の差は品も数える（2026-12-06、利用者の決定） ----
+
+def test_wealth_counts_goods_at_cost_hand_example():
+    # 買い手0（A=10）と買い手1（A=1）、品は売り手0（c=0.5、k=2、B=1）。
+    w = _hand_world(d=[0.3, 0.9], A=[10.0, 1.0], c=[0.5], k=[2], G=[1.0], B=[1.0])
+    assert wealth_before(w).tolist() == [10.0, 1.0, 2.0]             # 売り手は B + k·c = 1 + 1
+    res = need_solver(w, NeedScenario(n_buyers=2, n_sellers=1), seed=0)
+    assert (res.assign == 0).all()
+    p = res.price
+    # 買い手：A − p + c、売り手：B + 残り 0 個 + 受け取った額（collect="cost" なので Σc = 1.0）
+    expect = [10.0 - p[0] + 0.5, 1.0 - p[1] + 0.5, 1.0 + 0.0 + 1.0]
+    assert wealth_after(w, res) == pytest.approx(expect, abs=1e-12)
+    # 貧しい買い手1は費用より安く払うので、品を数えた豊かさは増える
+    assert p[1] < 0.5 and wealth_after(w, res)[1] > 1.0
+
+
+def test_evaluate_gini_uses_wealth_with_goods():
+    sc = replace(SMALL, n_buyers=30)
+    w = make_need_world(sc, 3)
+    res = need_solver(w, sc, 3)
+    m = need_evaluate(w, sc, res, 3)
+    assert m["gini_before"] == pytest.approx(gini(wealth_before(w)))
+    assert m["gini_after"] == pytest.approx(gini(wealth_after(w, res)))
+    fc = NEED_MECHANISMS["market_fcfs"](w, sc, 3)
+    assert m["gini_fcfs"] == pytest.approx(gini(wealth_after(w, fc)))
+    assert m["gini_ok"] == int(m["gini_after"] <= m["gini_fcfs"] + 1e-12)

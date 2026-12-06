@@ -262,8 +262,27 @@ def gini(x: np.ndarray) -> float:
 
 
 def money_after(world: NeedWorld, res: NeedResult) -> np.ndarray:
-    """取引のあとのお金：買い手 A_i − p_i、売り手 B_j + 受け取った額。"""
+    """取引のあとのお金だけ（参考）：買い手 A_i − p_i、売り手 B_j + 受け取った額。"""
     return np.concatenate([world.A - res.price, world.B + res.payout])
+
+
+def wealth_before(world: NeedWorld) -> np.ndarray:
+    """取引の前の豊かさ（§3.3。品も数える。品は費用 c_j で数える）：買い手 A_i、売り手 B_j + k_j c_j。"""
+    return np.concatenate([world.A, world.B + world.k * world.c])
+
+
+def _wealth(world: NeedWorld, assign: np.ndarray, price: np.ndarray, payout: np.ndarray) -> np.ndarray:
+    win = assign >= 0
+    got = np.zeros(world.n_buyers)
+    got[win] = world.c[assign[win]]
+    sold = np.bincount(assign[win], minlength=world.n_sellers)
+    return np.concatenate([world.A - price + got, world.B + (world.k - sold) * world.c + payout])
+
+
+def wealth_after(world: NeedWorld, res: NeedResult) -> np.ndarray:
+    """取引のあとの豊かさ（§3.3。品も数える）：買い手 A_i − p_i + 受け取った品の費用、
+    売り手 B_j + 残った品の費用 + 受け取った額。"""
+    return _wealth(world, res.assign, res.price, res.payout)
 
 
 def _settle(world: NeedWorld, assign: np.ndarray, omega: np.ndarray, R: float):
@@ -295,11 +314,11 @@ def need_solver(world: NeedWorld, sc: NeedScenario, seed: int) -> NeedResult:
     R = r_cost
     if sc.collect == "target":
         r_max = max(r_cost, min(float(world.G[sold > 0].sum()), float(world.cap[win].sum())))
-        g_ref = gini(money_after(world, market_fcfs(world, sc, seed)))
+        g_ref = gini(wealth_after(world, market_fcfs(world, sc, seed)))
 
         def ok(r):
             p, pay = _settle(world, assign, omega, r)
-            return gini(np.concatenate([world.A - p, world.B + pay])) <= g_ref + 1e-12
+            return gini(_wealth(world, assign, p, pay)) <= g_ref + 1e-12
 
         grid = np.linspace(r_cost, r_max, TARGET_GRID)
         good = [g for g in grid if ok(g)]
@@ -400,12 +419,14 @@ def need_evaluate(world: NeedWorld, sc: NeedScenario, res: NeedResult, seed: int
     out["prog_corr_asset"] = _rank_corr(ratio[wi], world.A[wi])
     out["prog_corr_need"] = _rank_corr(ratio[wi], world.d[wi])
 
-    before = np.concatenate([world.A, world.B])
-    after = money_after(world, res)
-    g_fcfs = gini(money_after(world, market_fcfs(world, sc, seed)))
-    out["gini_before"] = gini(before)
-    out["gini_after"] = gini(after)
+    # 貧富の差（§3.3）：品も豊かさに数える（品は費用で数える）。お金だけの値は参考
+    fcfs = market_fcfs(world, sc, seed)
+    g_fcfs = gini(wealth_after(world, fcfs))
+    out["gini_before"] = gini(wealth_before(world))
+    out["gini_after"] = gini(wealth_after(world, res))
     out["gini_fcfs"] = g_fcfs
+    out["gini_money_after"] = gini(money_after(world, res))
+    out["gini_money_fcfs"] = gini(money_after(world, fcfs))
 
     attain = np.minimum(1.0, res.payout / world.G)
     poor_half = np.argsort(world.B, kind="stable")[: world.n_sellers // 2] if world.n_sellers >= 2 \
