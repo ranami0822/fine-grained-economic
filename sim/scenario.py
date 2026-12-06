@@ -19,6 +19,7 @@ class Scenario:
     markup: float = 0.2
     n_bins: int = 3
     intent_share: float = 0.5  # インテント型の価格：Σ費用 + intent_share × 宣言上の余剰（§5）
+    intent_price: str = "share"  # インテント型の価格の規則（§4.1）："share"（§5）か "posted"（定価）
 
     # 軸1 好みのばらつきと利幅
     pref_concentration: float = 0.0

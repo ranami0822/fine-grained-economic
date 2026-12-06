@@ -28,6 +28,15 @@ class Bid(NamedTuple):
     surplus: float  # 勝者決定が最大にする値（インテント型では宣言上の余剰）
 
 
+def bid_allowed(bid: Bid, c: np.ndarray, prices: np.ndarray | None, budget: np.ndarray) -> bool:
+    """入札候補がインテント型の価格の規則の条件を満たすか。prices=None（"share"、§5）：費用の和 ≤ 予算。
+    prices（"posted"、§4.1）：定価の和 ≤ 予算、かつ宣言上の効用（余剰 + 費用の和 − 定価の和）≥ 0。"""
+    if prices is None:
+        return sum(c[j] for j in bid.items) <= budget[bid.buyer]
+    pay = sum(prices[j] for j in bid.items)
+    return pay <= budget[bid.buyer] and bid.surplus + sum(c[j] for j in bid.items) - pay >= 0
+
+
 def solve_exact(bids: Sequence[Bid], n_buyers: int, n_items: int) -> list[int]:
     """余剰の和が最大の候補の組（各買い手・各品は高々1回、余剰が正の候補だけ）。
 
@@ -74,7 +83,8 @@ def solve_milp(bids: Sequence[Bid], n_buyers: int, n_items: int) -> list[int]:
 
 
 def solve_buyer_item(world: "World", budget: np.ndarray | None = None, at: int | None = None,
-                     buyers: np.ndarray | None = None, items: np.ndarray | None = None
+                     buyers: np.ndarray | None = None, items: np.ndarray | None = None,
+                     prices: np.ndarray | None = None
                      ) -> list[tuple[int, tuple[int, ...]]]:
     """組を列挙しない買い手×品の MILP で、余剰の和が最大の（買い手、品のタプル）の組（§4 軸3・軸4）。
 
@@ -88,6 +98,10 @@ def solve_buyer_item(world: "World", budget: np.ndarray | None = None, at: int |
     （期が2つ以上あるときだけ行を置く）、単品の買い手は Σ_j x_ij ≤ 1、各品は Σ_{i,t} x ≤ 1。
     budget を渡すと Σ c_j x ≤ budget_i（単品の買い手は c_j > budget_i の変数を作らないことで表す）。
     目的：Σ 単品の余剰(t*) x_ij + Σ_組 [ y_{i,t}·k·v_i·(1+γ)·δ^(t−a_i) − Σ_j (不満_ij + c_j) x_{i,j,t} ]。
+    prices（品ごとの定価 p_j。インテント型の "posted"、§4.1）を渡すと、買い手の効用が 0 以上の候補だけにする：
+    単品は v_i·δ − 不満_ij − p_j ≥ 0 の変数だけを作り、組は各期 t で Σ_j (不満_ij + p_j) x_{i,j,t} ≤
+    k·v_i·(1+γ)·δ^(t−a_i)·y_{i,t}。budget も渡すと予算の行は Σ p_j x ≤ budget_i（費用の代わりに定価）。
+    目的は変えない（余剰の和）。
     値は world の値（インテント型では宣言の値）。返り値は買い手の昇順、品は種類の昇順。
     T=1 では今までの（期の添字の無い）MILP と同じ変数・同じ制約になる。
     """
@@ -113,8 +127,11 @@ def solve_buyer_item(world: "World", budget: np.ndarray | None = None, at: int |
     var_buyer, var_item, obj = [], [], []       # x の変数（y は後ろに置く）
     single = ~world.is_bundle
     use = single[:, None] & (tstar <= hi[:, None]) & (tstar <= item_to[None, :]) & (g > 0)
+    pay = c if prices is None else prices  # 予算と比べる額（定価の規則では定価）
+    if prices is not None:
+        use &= g + c[None, :] - prices[None, :] >= 0  # 効用 = 価値 − 定価 ≥ 0
     if budget is not None:
-        use &= c[None, :] <= budget[:, None]
+        use &= pay[None, :] <= budget[:, None]
     si, sj = np.nonzero(use)
     var_buyer.extend(si.tolist())
     var_item.extend(sj.tolist())
@@ -134,11 +151,13 @@ def solve_buyer_item(world: "World", budget: np.ndarray | None = None, at: int |
     var_buyer, var_item = np.array(var_buyer, dtype=int), np.array(var_item, dtype=int)
     k = world.bundle_size
     y_col: dict[tuple[int, int], int] = {}      # (買い手, 期) → y の列
+    y_value: list[float] = []                    # y の価値の項（減衰込み）
     for i in bundle:
         base = k[i] * world.v[i] * (1.0 + world.complementarity)
         for t in range(int(lo[i]), int(hi[i]) + 1):
             y_col[(int(i), t)] = n_x + len(y_col)
-            obj.append(base * world.decay_factor(int(i), t))
+            y_value.append(base * world.decay_factor(int(i), t))
+    obj.extend(y_value)
     n_var = n_x + len(y_col)
     if n_var == 0:
         return []
@@ -177,6 +196,15 @@ def solve_buyer_item(world: "World", budget: np.ndarray | None = None, at: int |
                 lo_c.append(0.0)
                 hi_c.append(0.0)
                 r += 1
+            if prices is not None:
+                # 定価の規則：期 t の効用 ≥ 0。Σ_j (不満 + p_j) x_{i,j,t} − 価値_t·y_{i,t} ≤ 0
+                rows.extend([r] * (len(at_t) + 1))
+                cols.extend(at_t.tolist() + [y_col[(int(i), t)]])
+                vals.extend((pen[i, var_item[at_t]] + prices[var_item[at_t]]).tolist()
+                            + [-y_value[y_col[(int(i), t)] - n_x]])
+                lo_c.append(-np.inf)
+                hi_c.append(0.0)
+                r += 1
         if len(ys) > 1:
             rows.extend([r] * len(ys))
             cols.extend(ys)
@@ -187,7 +215,7 @@ def solve_buyer_item(world: "World", budget: np.ndarray | None = None, at: int |
         if budget is not None:
             rows.extend([r] * len(mine))
             cols.extend(mine.tolist())
-            vals.extend(c[var_item[mine]].tolist())
+            vals.extend(pay[var_item[mine]].tolist())
             lo_c.append(-np.inf)
             hi_c.append(float(budget[i]))
             r += 1
@@ -244,32 +272,77 @@ def _best_bundle(world: World, i: int, avail: np.ndarray, prices: np.ndarray,
     return best
 
 
+def _best_bundle_posted(world: "World", i: int, avail: np.ndarray, prices: np.ndarray,
+                        pen: np.ndarray, ok: np.ndarray, factor: float = 1.0
+                        ) -> tuple[tuple[int, ...], float] | None:
+    """定価の規則（§4.1 "posted"）で、組の買い手 i の宣言上の余剰（価値 − 不満 − 費用の和）が最大で正の組。
+    条件：定価の和 ≤ 予算、効用（価値 − 不満 − 定価の和）≥ 0。(品のタプル（種類の昇順）、余剰) か None。
+
+    目的（不満 + 費用）と条件（定価、不満 + 定価）が違うので、各種類の品を (定価, 不満 + 定価, 不満 + 費用)
+    のどれも悪くない品に絞って（同じ値の品は番号の小さい方を残す）、その直積を全部試す（厳密）。
+    """
+    fronts = []
+    for tau in np.flatnonzero(world.want[i]):
+        cand = np.flatnonzero((world.item_type == tau) & avail & ok[i])
+        if len(cand) == 0:
+            return None
+        x = np.stack([prices[cand], pen[i, cand] + prices[cand], pen[i, cand] + world.c[cand]], 1)
+        le = (x[None, :, :] <= x[:, None, :]).all(2)   # le[a, b]：b は a より悪くない
+        lt = (x[None, :, :] < x[:, None, :]).any(2)
+        earlier = np.arange(len(cand))[None, :] < np.arange(len(cand))[:, None]
+        dominated = (le & (lt | earlier)).any(1)
+        fronts.append(cand[~dominated].tolist())
+    value = len(fronts) * world.v[i] * (1.0 + world.complementarity) * factor
+    best, best_surplus = None, 0.0
+    for combo in itertools.product(*fronts):
+        combo = list(combo)
+        if prices[combo].sum() > world.budget[i]:
+            continue
+        if value - pen[i, combo].sum() - prices[combo].sum() < 0:
+            continue
+        surplus = float(value - pen[i, combo].sum() - world.c[combo].sum())
+        if surplus > best_surplus:
+            best, best_surplus = combo, surplus
+    if best is None:
+        return None
+    return tuple(sorted(best, key=lambda j: (world.item_type[j], j))), best_surplus
+
+
 class _Options:
     """バッチの選択肢：宣言の世界 world の期 t の値で、買い手 i が残っている品 avail から取れる、
     宣言上の余剰が最大で正の選択肢（品のタプル、余剰）。無ければ None。費用の和 ≤ 予算（§5）。
 
     単品：使える品の中で最良。組（M=0）：欲しい各種類から1品ずつの中で厳密に最良（_best_bundle に
     価格＝費用を渡す。予算が無ければ各種類で最良の品）。組（M≥1）：到着期に固定した上位 M 品の直積（world.bids と同じ候補）のうち、残っている品だけで作れる組の中だけ。
+    prices（定価。§4.1 "posted"）を渡すと、予算と比べるのは定価の和で、買い手の宣言上の効用
+    （価値 − 不満 − 定価の和）が 0 以上の選択肢だけにする（組（M=0）は _best_bundle_posted）。
     """
 
-    def __init__(self, world: "World", t: int, buyers: np.ndarray, items: np.ndarray):
-        self.world, self.t = world, t
+    def __init__(self, world: "World", t: int, buyers: np.ndarray, items: np.ndarray,
+                 prices: np.ndarray | None = None):
+        self.world, self.t, self.prices = world, t, prices
         self.budget = world.budget
         self.g = world.gain_matrix() if world.decay == 1.0 else world.gain_matrix(t)
+        self.single_ok = None  # 単品の、予算（と定価の規則では効用）の条件
+        if prices is not None:
+            self.single_ok = (prices[None, :] <= self.budget[:, None]) \
+                & (self.g + world.c[None, :] - prices[None, :] >= 0)
         self.cands: dict[int, list[Bid]] | None = None
         if world.is_bundle.any():
             self.pen, self.ok = world.penalty_matrix(), world.feasible_matrix()
             if world.bundle_candidates >= 1:
                 c, self.cands = world.c, {}
                 for bd in world.bids(at=t, buyers=buyers & world.is_bundle, items=items):
-                    if sum(c[j] for j in bd.items) <= self.budget[bd.buyer]:  # intent の除外と同じ式
+                    if bid_allowed(bd, c, prices, self.budget):  # intent の除外と同じ式
                         self.cands.setdefault(bd.buyer, []).append(bd)
 
     def best(self, i: int, avail: np.ndarray) -> tuple[tuple[int, ...], float] | None:
         w = self.world
         if not w.is_bundle[i]:
             # 使えない品は価値 0 なので余剰 −c < 0（正の余剰だけ取る）
-            gi = np.where(avail & (w.c <= self.budget[i]), self.g[i], 0.0)
+            ok_i = avail & (w.c <= self.budget[i]) if self.single_ok is None \
+                else avail & self.single_ok[i]
+            gi = np.where(ok_i, self.g[i], 0.0)
             j = int(np.argmax(gi))
             return ((j,), float(gi[j])) if gi[j] > 0 else None
         if self.cands is not None:
@@ -279,6 +352,8 @@ class _Options:
             bd = max(opts, key=lambda bd: bd.surplus)  # 同点は候補の順で先のもの
             return bd.items, bd.surplus
         f = w.decay_factor(i, self.t)
+        if self.prices is not None:
+            return _best_bundle_posted(w, i, avail, self.prices, self.pen, self.ok, f)
         got = _best_bundle(w, i, avail, w.c, self.pen, self.ok, f)
         if got is None:
             return None
@@ -288,7 +363,8 @@ class _Options:
 
 
 def greedy_solutions(world: "World", t: int, buyers: np.ndarray, items: np.ndarray,
-                     n_solvers: int, view: float, seed: int, jitter: float = SOLVER_JITTER
+                     n_solvers: int, view: float, seed: int, jitter: float = SOLVER_JITTER,
+                     prices: np.ndarray | None = None
                      ) -> list[list[tuple[tuple[int, tuple[int, ...]], float]]]:
     """S 個の貪欲 solver の解（設計 §4 軸7）。各解は [((買い手, 品のタプル), 宣言上の余剰), ...]（取った順）。
 
@@ -299,8 +375,9 @@ def greedy_solutions(world: "World", t: int, buyers: np.ndarray, items: np.ndarr
     見る買い手は view が高いときの部分集合）。順番：各買い手の、バッチの最初に残っている品での
     最良の選択肢の余剰 × (1 + jitter·z) の降順（同点は買い手の番号順。選択肢が無い買い手は何も取らない）。
     各買い手は順に、まだ残っている品で最良の選択肢（_Options.best）を取る。
+    prices（定価。§4.1 "posted"）は _Options に渡す（選択肢を定価の規則で絞る）。
     """
-    opts = _Options(world, t, buyers, items)
+    opts = _Options(world, t, buyers, items, prices)
     n = world.n_buyers
     elig = np.flatnonzero(buyers)
     first = {int(i): opts.best(int(i), items) for i in elig}
@@ -352,13 +429,14 @@ def merge(solutions) -> list[tuple[tuple[int, tuple[int, ...]], float]]:
 
 
 def solve_greedy(world: "World", t: int, buyers: np.ndarray, items: np.ndarray,
-                 n_solvers: int, view: float, seed: int, how: str = "merge"
+                 n_solvers: int, view: float, seed: int, how: str = "merge",
+                 prices: np.ndarray | None = None
                  ) -> list[tuple[tuple[int, tuple[int, ...]], float]]:
     """S 個の貪欲 solver の競争で採用された取引（買い手の昇順）。設計 §4 軸7・§4.1。
 
     how="merge"：解を組み合わせる（merge）。"best"：宣言上の余剰の和が最大の解だけ（adopt）。
     """
-    sols = greedy_solutions(world, t, buyers, items, n_solvers, view, seed)
+    sols = greedy_solutions(world, t, buyers, items, n_solvers, view, seed, prices=prices)
     if how == "merge":
         return sorted(merge(sols))
     if how == "best":

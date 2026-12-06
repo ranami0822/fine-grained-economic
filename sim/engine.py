@@ -13,6 +13,8 @@ intent はインテント型：宣言（declare）を通した値で、中央の
 軸7（solver）：n_solvers ≥ 1 なら、intent の各バッチの勝者決定を、S 個の貪欲 solver の競争
 （solve.solve_greedy。solver_merge="merge" は解を組み合わせ、"best" は宣言上の余剰の和が最大の解を
 採用。§4.1）に置き換える。価格の規則は同じ。
+§4.1 価格の規則（intent_price）："share"（既定）は §5 の個別価格。"posted" は定価 c_j(1+markup) の和で取引し、
+候補（MILP・列挙・貪欲 solver）を「定価の和 ≤ 予算、宣言上の効用 ≥ 0」に絞る。割当の目的（宣言上の余剰）は同じ。
 §4.1 品の期限：どの仕組みも、各期に残っている品は出品済みで期限内（World.live）で売れていない品。
 設計：sim-design.md §2・§4・§5。
 """
@@ -24,7 +26,7 @@ from typing import NamedTuple
 import numpy as np
 
 from .scenario import Scenario, axis_is_off, check_implemented
-from .solve import _best_bundle, solve_buyer_item, solve_exact, solve_greedy
+from .solve import _best_bundle, bid_allowed, solve_buyer_item, solve_exact, solve_greedy
 from .world import World
 
 DECLARE_STREAM = 5  # 軸5（宣言の誤差）の乱数列の番号
@@ -233,9 +235,16 @@ def solver_cost(scenario: Scenario) -> float:
     return float(S * cost)
 
 
+INTENT_PRICES = ("share", "posted")
+
+
 def intent(world: World, scenario: Scenario, seed: int) -> list[Trade]:
     check_implemented(scenario)
     solver_cost(scenario)  # 軸7のパラメータの範囲
+    if scenario.intent_price not in INTENT_PRICES:
+        raise ValueError(f'intent_price は "share" か "posted"（{scenario.intent_price!r}）')
+    # 定価の規則（§4.1）：定価を solver に渡す。None は個別価格（§5）
+    prices = _list_prices(world, scenario) if scenario.intent_price == "posted" else None
     declared = declare(world, scenario, seed)
     participates, _, _ = participant_costs(world, scenario, seed)  # r_i = 0 の買い手は参加しない
     c, b = world.c, world.budget  # 組の買い手の予算は b·k
@@ -247,26 +256,31 @@ def intent(world: World, scenario: Scenario, seed: int) -> list[Trade]:
         if t % step != step - 1 and t != T - 1:
             continue
         # バッチ：期 t にいる未成立の買い手（期限が t より前の買い手は去っている）と、残っている品。
-        # 費用の和が予算を超える候補は除く（価格が売り手の最低価格を下回らないように。§5）
+        # 費用の和が予算を超える候補は除く（価格が売り手の最低価格を下回らないように。§5）。
+        # 定価の規則では、定価の和が予算を超える候補と、宣言上の効用が負の候補を除く（§4.1）
         if scenario.n_solvers >= 1:
             # 軸7：S 個の貪欲 solver の競争（乱数列 [seed, 7, k, t]）。バッチにいる参加者と残っている品
             present = (world.arrive <= t) & (t <= world.deadline)
             won = solve_greedy(declared, t, ~done & participates & present,
                                ~taken & world.live(t), scenario.n_solvers,
-                               scenario.solver_view, seed, scenario.solver_merge)
+                               scenario.solver_view, seed, scenario.solver_merge, prices)
         elif declared.is_bundle.any() and declared.bundle_candidates == 0:
             # 宣言の表現力 M=0（打ち切りなし）：買い手×品の MILP を期 t の宣言の値で解く。
             # 費用の和 ≤ 予算は MILP の予算の制約で表す（§4 軸3）
-            pairs = solve_buyer_item(declared, b, at=t, buyers=~done & participates, items=~taken)
+            pairs = solve_buyer_item(declared, b, at=t, buyers=~done & participates, items=~taken,
+                                     prices=prices)
             won = list(zip(pairs, declared.gains(pairs, [t] * len(pairs))))
         else:
             bids = [bd for bd in declared.bids(at=t, buyers=~done & participates, items=~taken)
-                    if sum(c[j] for j in bd.items) <= b[bd.buyer]]
+                    if bid_allowed(bd, c, prices, b)]
             won = [((bids[k].buyer, bids[k].items), bids[k].surplus)
                    for k in solve_exact(bids, world.n_buyers, world.n_sellers)]
         for (buyer, items), surplus in won:
             cost = float(sum(c[j] for j in items))
-            price = min(cost + scenario.intent_share * surplus, float(b[buyer]))
+            if prices is None:
+                price = min(cost + scenario.intent_share * surplus, float(b[buyer]))
+            else:
+                price = float(sum(prices[j] for j in items))
             trades.append(Trade(buyer, items, price, t))
             done[buyer] = True
             taken[list(items)] = True
