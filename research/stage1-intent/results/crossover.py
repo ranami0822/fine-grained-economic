@@ -1,12 +1,13 @@
 """境目の計算：ある1つのパラメータ x を増やしたとき、intent の efficiency（seed 平均）が
 比べる仕組み（既定 fcfs）の efficiency（seed 平均）を下回る最初の x を、隣り合う2点の線形補間で求める。
 
-使い方: python research/stage1-intent/results/crossover.py <result.csv> <x の列名> <グループの列名,...> [比べる仕組み] [--boot B]
+使い方: python research/stage1-intent/results/crossover.py <result.csv> <x の列名> <グループの列名,...> [比べる仕組み] [--boot B] [--mech 仕組み]
 出力はグループごとに1行（Markdown の表）。範囲内で下回らなければ「> 最大値」、最初から下回っていれば「≤ 最小値」。
 --boot B：seed を復元抽出で選び直す（ブートストラップ）のを B 回行い、境目の 95% 区間（2.5%・97.5% 分位）を付ける。
 同じ seed の intent と比べる仕組みは同じ世界なので、seed ごとに組のまま選び直す（x の各点で同じ seed の組を使う）。
 選び直しの乱数は default_rng(0)。範囲内で境目が無い回は、区間の端を「> 最大値」「≤ 最小値」として数える
 （その回数を「範囲外」の列に書く）。
+--mech：intent の代わりに比べる側の仕組み（例 negotiate。既定 intent）。
 値の解釈は書かない（数値だけ）。
 """
 from __future__ import annotations
@@ -36,29 +37,30 @@ def _fmt(v: float, xs: list[float]) -> str:
     return f"{v:.3f}"
 
 
-def crossover(csv_path: str, x: str, groups: list[str], other: str = "fcfs", boot: int = 0) -> str:
+def crossover(csv_path: str, x: str, groups: list[str], other: str = "fcfs", boot: int = 0,
+              mech: str = "intent") -> str:
     # eff[グループ][x][仕組み][seed] = efficiency
     eff: dict = defaultdict(lambda: defaultdict(lambda: defaultdict(dict)))
     for r in csv.DictReader(open(csv_path, encoding="utf-8")):
-        if r["mechanism"] not in ("intent", other):
+        if r["mechanism"] not in (mech, other):
             continue
         g = tuple(r[k] for k in groups)
         eff[g][float(r[x])][r["mechanism"]][int(r["seed"])] = float(r["efficiency"])
-    head = "| " + " | ".join(groups) + f" | {x} の境目（intent = {other}） |"
+    head = "| " + " | ".join(groups) + f" | {x} の境目（{mech} = {other}） |"
     if boot:
         head += " 95% 区間（ブートストラップ） | 範囲外 |"
-    out = [head + f" 差（intent − {other}）の列 |",
+    out = [head + f" 差（{mech} − {other}）の列 |",
            "|" + "---|" * (len(groups) + (4 if boot else 2))]
     rng = np.random.default_rng(0)
     for g in sorted(eff, key=lambda t: tuple(float(v) for v in t)):
         xs = sorted(eff[g])
-        seeds = sorted(eff[g][xs[0]]["intent"])
+        seeds = sorted(eff[g][xs[0]][mech])
         for xv in xs:
-            for m in ("intent", other):
+            for m in (mech, other):
                 if sorted(eff[g][xv][m]) != seeds:
                     raise ValueError(f"{g} x={xv:g} の {m} の seed が他の点と違う")
-        # diff[x の番号, seed の番号] = intent − other
-        diff = np.array([[eff[g][xv]["intent"][s] - eff[g][xv][other][s] for s in seeds] for xv in xs])
+        # diff[x の番号, seed の番号] = mech − other
+        diff = np.array([[eff[g][xv][mech][s] - eff[g][xv][other][s] for s in seeds] for xv in xs])
         mean = diff.mean(axis=1)
         pts = list(zip(xs, mean))
         row = "| " + " | ".join(g) + f" | {_fmt(_cut(pts), xs)} |"
@@ -77,9 +79,11 @@ def crossover(csv_path: str, x: str, groups: list[str], other: str = "fcfs", boo
 
 if __name__ == "__main__":
     args = sys.argv[1:]
-    b = 0
-    if "--boot" in args:
-        k = args.index("--boot")
-        b = int(args[k + 1])
-        del args[k:k + 2]
-    print(crossover(args[0], args[1], args[2].split(","), args[3] if len(args) > 3 else "fcfs", boot=b))
+    opt = {"--boot": "0", "--mech": "intent"}
+    for name in opt:
+        if name in args:
+            k = args.index(name)
+            opt[name] = args[k + 1]
+            del args[k:k + 2]
+    print(crossover(args[0], args[1], args[2].split(","), args[3] if len(args) > 3 else "fcfs",
+                    boot=int(opt["--boot"]), mech=opt["--mech"]))
