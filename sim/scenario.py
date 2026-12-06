@@ -20,6 +20,9 @@ class Scenario:
     n_bins: int = 3
     intent_share: float = 0.5  # インテント型の価格：Σ費用 + intent_share × 宣言上の余剰（§5）
     intent_price: str = "share"  # インテント型の価格の規則（§4.1）："share"（§5）か "posted"（定価）
+    # AI 交渉（negotiate。§4.2）。軸ではない（AXES に入れない）。negotiate だけが使う
+    nego_search: int = 5  # 各期・各回に、買い手のエージェントが欲しい種類ごとに見る品の数
+    nego_rounds: int = 3  # 各期の提案の回数
 
     # 軸1 好みのばらつきと利幅
     pref_concentration: float = 0.0

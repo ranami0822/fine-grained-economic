@@ -1,9 +1,11 @@
 """指標（設計 §6）。既存の sim.metrics.evaluate の指標と、費用の内訳など。
 
 すべての軸が切のとき、既存の指標は sim.metrics.evaluate と同じ値になる。
-費用の内訳：mechanism="intent" のときだけ、宣言の費用とプライバシー費用（軸5・6）を
-engine.participant_costs で再計算し（intent と同じ seed・同じ規則）、参加者の効用と全体の余剰から引く。
-solver の費用 S × solver_entry_cost（軸7。バッチの数によらず1回）も intent のときだけ全体の余剰から引く。
+費用の内訳：mechanism="intent" と "negotiate"（§4.2。同じ宣言を使う）のときだけ、宣言の費用と
+プライバシー費用（軸5・6）を engine.participant_costs で再計算し（仕組みと同じ seed・同じ規則）、
+参加者の効用と全体の余剰から引く。
+solver の費用 S × solver_entry_cost（軸7。バッチの数によらず1回）は intent のときだけ全体の余剰から引く
+（negotiate は軸7を使わないので 0）。
 mechanism を渡さない呼び出しと他の仕組みでは 0、participation_rate は 1。
 取引の品は items の全品を使う（組の買い手は組全体で価値を持つ。§4 軸3）。
 取引の価値は Trade.period の期で減衰させる（§4 軸4）。
@@ -44,18 +46,18 @@ def _ratio(x: float, opt: float) -> float:
 
 def evaluate(world: World, scenario: Scenario, trades: list[Trade],
              mechanism: str | None = None, seed: int | None = None) -> dict[str, float]:
-    """指標。world は本当の値。mechanism="intent" なら seed（intent に渡したもの）が要る。"""
+    """指標。world は本当の値。mechanism="intent"・"negotiate" なら seed（仕組みに渡したもの）が要る。"""
     check_implemented(scenario)
     if mechanism is None:
         on = [a for a in ("declare", "privacy", "solvers") if not axis_is_off(scenario, a)]
         if on:
             raise ValueError(f"軸 {', '.join(on)} が入のときは mechanism が要る"
                              "（省くと費用が 0 になり、インテント型が有利に見える）")
-    if mechanism == "intent":
+    if mechanism in ("intent", "negotiate"):
         if seed is None:
-            raise ValueError('mechanism="intent" の評価には seed が要る（宣言の費用・参加の再計算）')
+            raise ValueError(f'mechanism="{mechanism}" の評価には seed が要る（宣言の費用・参加の再計算）')
         participates, declare_i, privacy_i = participant_costs(world, scenario, seed)
-        solver_total = solver_cost(scenario)
+        solver_total = solver_cost(scenario) if mechanism == "intent" else 0.0
     else:
         participates = np.ones(world.n_buyers, dtype=bool)
         declare_i = privacy_i = np.zeros(world.n_buyers)
