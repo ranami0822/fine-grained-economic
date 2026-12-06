@@ -1,11 +1,13 @@
 """仕組み。すべて (world, scenario, seed) -> list[Trade]。
 
 fcfs / pay_order / coarse_posted は既存の sim.mechanisms と同じ手順（すべての軸が切なら同じ取引）。
-intent はインテント型：宣言（declare）を通した値で入札候補を作り、中央の厳密解で勝者を決める。
+intent はインテント型：宣言（declare）を通した値で入札候補を作り、中央の厳密解で勝者を決める
+（組の候補があれば MILP）。
 価格は個別価格（設計 §5）。設計：sim-design.md §2・§4・§5。
 """
 from __future__ import annotations
 
+import itertools
 from typing import NamedTuple
 
 import numpy as np
@@ -26,17 +28,64 @@ def _list_prices(world: World, scenario: Scenario) -> np.ndarray:
     return world.c * (1.0 + scenario.markup)
 
 
+def _pareto(cand: np.ndarray, price: np.ndarray, score: np.ndarray) -> list[tuple[int, float, float]]:
+    # 価格が高いのに得点が高くない品は、組の最適から外れない（入れ替えて損をしない）ので除く。
+    order = np.lexsort((-score, price))  # 価格の昇順、同じ価格なら得点の降順
+    front, best = [], -np.inf
+    for o in order:
+        if score[o] > best:
+            front.append((int(cand[o]), float(price[o]), float(score[o])))
+            best = score[o]
+    return front
+
+
+def _best_bundle(world: World, i: int, avail: np.ndarray, prices: np.ndarray,
+                 pen: np.ndarray, ok: np.ndarray) -> tuple[tuple[int, ...], float] | None:
+    """組の買い手 i が、残っている品と定価で買う組：組全体の効用が最大で正、価格の和 ≤ 予算。
+
+    欲しい各種類から使える品を1つずつ（すべての組み合わせの中で厳密に最大。各種類は
+    価格と（−不満 − 価格）のパレート前線に絞ってから全部試す）。無ければ None。
+    """
+    fronts = []
+    for tau in np.flatnonzero(world.want[i]):
+        cand = np.flatnonzero((world.item_type == tau) & avail & ok[i])
+        if len(cand) == 0:
+            return None
+        fronts.append(_pareto(cand, prices[cand], -pen[i, cand] - prices[cand]))
+    k = len(fronts)
+    base = k * world.v[i] * (1.0 + world.complementarity)
+    best, best_util = None, 0.0
+    for combo in itertools.product(*fronts):
+        total = sum(p for _, p, _ in combo)
+        if total > world.budget[i]:
+            continue
+        util = base - sum(float(pen[i, j]) for j, _, _ in combo) - total
+        if util > best_util:
+            best, best_util = (tuple(sorted(j for j, _, _ in combo)), total), util
+    return best
+
+
 def _sequential(world: World, order: np.ndarray, prices: np.ndarray) -> list[Trade]:
     # 買い手は品の仕様を全部見て、効用が最大で正の品を買う（使えない品の価値は 0）。
+    # 組の買い手は、組全体の効用が最大で正の組を一度に買う（部分だけは買わない。§4 軸3）。
     val = world.value_matrix()
+    pen = ok = None
     taken = np.zeros(world.n_sellers, dtype=bool)
     trades: list[Trade] = []
     for i in order:
-        util = val[i] - prices
-        ok = (~taken) & (prices <= world.b[i]) & (util > 0)
-        if not ok.any():
+        if world.is_bundle[i]:
+            if pen is None:
+                pen, ok = world.penalty_matrix(), world.feasible_matrix()
+            got = _best_bundle(world, int(i), ~taken, prices, pen, ok)
+            if got is not None:
+                taken[list(got[0])] = True
+                trades.append(Trade(int(i), got[0], got[1], 0))
             continue
-        j = int(np.argmax(np.where(ok, util, -np.inf)))
+        util = val[i] - prices
+        ok_i = (~taken) & (prices <= world.b[i]) & (util > 0)
+        if not ok_i.any():
+            continue
+        j = int(np.argmax(np.where(ok_i, util, -np.inf)))
         taken[j] = True
         trades.append(Trade(int(i), (j,), float(prices[j]), 0))
     return trades
@@ -50,32 +99,46 @@ def fcfs(world: World, scenario: Scenario, seed: int) -> list[Trade]:
 
 def pay_order(world: World, scenario: Scenario, seed: int) -> list[Trade]:
     check_implemented(scenario)
-    order = np.argsort(-world.b, kind="stable")
+    order = np.argsort(-world.budget, kind="stable")  # 組の買い手は予算 b·k で並ぶ
     return _sequential(world, order, _list_prices(world, scenario))
 
 
 def coarse_posted(world: World, scenario: Scenario, seed: int) -> list[Trade]:
-    # 買い手は次元0の区分と区分の価格しか見えない（必須条件を満たさない品も買いうる）。
+    # 買い手は品の種類と次元0の区分と区分の価格しか見えない（必須条件を満たさない品も買いうる）。
+    # 区分の価格は（種類、区分）ごと。組の買い手は欲しい各種類の自分の区分から1品ずつ、
+    # 区分の価格の和で判断する（見えない不満は数えず、価値を k·v·(1+γ) とみなす。§4 軸3）。
     check_implemented(scenario)
     n_bins = scenario.n_bins
+    n_types = world.want.shape[1]
     sb = np.minimum((world.s[:, 0] * n_bins).astype(int), n_bins - 1)
     tb = np.minimum((world.t[:, 0] * n_bins).astype(int), n_bins - 1)
-    bin_price = np.full(n_bins, np.inf)
-    for k in range(n_bins):
-        if (sb == k).any():
-            bin_price[k] = world.c[sb == k].mean() * (1.0 + scenario.markup)
+    bin_price = np.full((n_types, n_bins), np.inf)
+    for tau in range(n_types):
+        for k in range(n_bins):
+            in_bin = (sb == k) & (world.item_type == tau)
+            if in_bin.any():
+                bin_price[tau, k] = world.c[in_bin].mean() * (1.0 + scenario.markup)
+    budget = world.budget
     taken = np.zeros(world.n_sellers, dtype=bool)
     trades: list[Trade] = []
     for i in np.random.default_rng(seed).permutation(world.n_buyers):
-        p = bin_price[tb[i]]
-        if not np.isfinite(p) or p > world.b[i] or world.v[i] - p <= 0:
+        types = np.flatnonzero(world.want[i])
+        ps = bin_price[types, tb[i]]
+        p = float(ps.sum()) if world.is_bundle[i] else ps[0]
+        value = len(types) * world.v[i] * (1.0 + world.complementarity) if world.is_bundle[i] \
+            else world.v[i]
+        if not np.all(np.isfinite(ps)) or p > budget[i] or value - p <= 0:
             continue
-        cand = np.flatnonzero((sb == tb[i]) & ~taken)
-        if len(cand) == 0:
+        items = []
+        for tau in types:
+            cand = np.flatnonzero((sb == tb[i]) & (world.item_type == tau) & ~taken)
+            if len(cand) == 0:
+                break
+            items.append(int(cand[0]))
+        if len(items) < len(types):
             continue
-        j = int(cand[0])
-        taken[j] = True
-        trades.append(Trade(int(i), (j,), float(p), 0))
+        taken[items] = True
+        trades.append(Trade(int(i), tuple(items), float(p), 0))
     return trades
 
 
@@ -91,7 +154,7 @@ def declare(world: World, scenario: Scenario, seed: int) -> World:
 def intent(world: World, scenario: Scenario, seed: int) -> list[Trade]:
     check_implemented(scenario)
     declared = declare(world, scenario, seed)
-    c, b = world.c, world.b
+    c, b = world.c, world.budget  # 組の買い手の予算は b·k
     # 費用の和が予算を超える候補は除く（価格が売り手の最低価格を下回らないように。§5）
     bids = [bd for bd in declared.bids() if sum(c[j] for j in bd.items) <= b[bd.buyer]]
     trades: list[Trade] = []

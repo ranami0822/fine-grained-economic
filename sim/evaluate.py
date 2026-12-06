@@ -2,6 +2,7 @@
 
 すべての軸が切のとき、既存の指標は sim.metrics.evaluate と同じ値になる。
 今は費用の内訳（宣言・プライバシー・solver）は 0、participation_rate は 1。
+取引の品は items の全品を使う（組の買い手は組全体で価値を持つ。§4 軸3）。
 """
 from __future__ import annotations
 
@@ -13,34 +14,48 @@ from .solve import solve_exact
 from .world import World
 
 
-def optimum(world: World) -> list[tuple[int, tuple[int, ...]]]:
-    """比較の上限：本当の値・費用なしで、余剰が最大の（買い手、品）の組。"""
+def optimum(world: World, within_budget: bool = False) -> list[tuple[int, tuple[int, ...]]]:
+    """比較の上限：本当の値・費用なしで、余剰が最大の（買い手、品のタプル）の組。
+
+    within_budget=False：予算を見ない（既存の定義）。True：費用の和が予算（組の買い手は b·k）を
+    超える候補を除いた最適（§6 efficiency_within_budget）。組の候補は各種類の上位 M 品の直積に
+    打ち切っている（§4 軸3。候補の上の最適であって、全列挙の最適の近似）。
+    """
     bids = world.bids()
+    if within_budget:
+        budget = world.budget
+        bids = [bd for bd in bids if sum(world.c[j] for j in bd.items) <= budget[bd.buyer]]
     return [(bids[k].buyer, bids[k].items) for k in solve_exact(bids, world.n_buyers, world.n_sellers)]
+
+
+def _ratio(x: float, opt: float) -> float:
+    return x / opt if opt > 0 else float("nan")
 
 
 def evaluate(world: World, scenario: Scenario, trades: list[Trade]) -> dict[str, float]:
     check_implemented(scenario)
-    g = world.gain_matrix()
-    val = world.value_matrix()
     ok = world.feasible_matrix()
     opt = optimum(world)
     eff_buyers = {i for i, _ in opt}
-    eff_surplus = float(sum(g[i, items[0]] for i, items in opt))
+    eff_surplus = float(sum(world.gains(opt)))
+    eff_surplus_budget = float(sum(world.gains(optimum(world, within_budget=True))))
     traded = {tr.buyer for tr in trades}
+    pairs = [(tr.buyer, tr.items) for tr in trades]
 
-    gross = float(sum(g[tr.buyer, tr.items[0]] for tr in trades))  # 損な取引は負になる
+    gross = float(sum(world.gains(pairs)))  # 損な取引は負になる
     declare_cost = privacy_cost = solver_cost = 0.0
     surplus = gross - (declare_cost + privacy_cost + solver_cost)
     buyer_util = np.zeros(world.n_buyers)
-    for tr in trades:
-        buyer_util[tr.buyer] = val[tr.buyer, tr.items[0]] - tr.price
+    for tr, value in zip(trades, world.values(pairs)):
+        buyer_util[tr.buyer] = value - tr.price
 
     unmet = (len(eff_buyers - traded) / len(eff_buyers)) if eff_buyers else 0.0
-    low = world.b <= np.quantile(world.b, 0.25)  # 予算が下位4分の1の買い手
+    low = world.b <= np.quantile(world.b, 0.25)  # 予算（b。組の買い手も k 倍しない）が下位4分の1
+    bundle_buyers = np.flatnonzero(world.is_bundle)
     return {
         "surplus": surplus,
-        "efficiency": surplus / eff_surplus if eff_surplus > 0 else float("nan"),
+        "efficiency": _ratio(surplus, eff_surplus),
+        "efficiency_within_budget": _ratio(surplus, eff_surplus_budget),
         "n_trades": float(len(trades)),
         "unmet_share": unmet,
         "buyer_utility_mean": float(buyer_util.mean()),
@@ -50,7 +65,8 @@ def evaluate(world: World, scenario: Scenario, trades: list[Trade]) -> dict[str,
         "declare_cost_total": declare_cost,
         "privacy_cost_total": privacy_cost,
         "solver_cost_total": solver_cost,
-        "hard_violations": float(sum(not ok[tr.buyer, tr.items[0]] for tr in trades)),
-        "bundle_trade_rate": float("nan"),  # 組の買い手がいない（軸3は未実装）
+        "hard_violations": float(sum(not ok[tr.buyer, list(tr.items)].all() for tr in trades)),
+        "bundle_trade_rate": (float(np.mean([i in traded for i in bundle_buyers]))
+                              if len(bundle_buyers) else float("nan")),
         "participation_rate": 1.0,
     }

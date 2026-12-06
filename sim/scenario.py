@@ -65,7 +65,7 @@ AXES: dict[str, tuple[str, ...]] = {
 }
 
 # 実装済みの軸。ここに無い軸が切でない Scenario は NotImplementedError にする。
-IMPLEMENTED_AXES: frozenset[str] = frozenset({"pref_margin", "spec_dims"})
+IMPLEMENTED_AXES: frozenset[str] = frozenset({"pref_margin", "spec_dims", "bundle"})
 
 _DEFAULTS = {f.name: f.default for f in fields(Scenario)}
 

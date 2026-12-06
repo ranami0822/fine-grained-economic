@@ -190,7 +190,7 @@ def test_axis_listing():
     assert Scenario().patience is None
 
 
-UNIMPLEMENTED = [("bundle", dict(bundle_share=0.5, n_types=2)), ("timing", dict(n_periods=3)),
+UNIMPLEMENTED = [("timing", dict(n_periods=3)),
                  ("timing", dict(patience=1)), ("declare", dict(declare_noise=0.1)),
                  ("privacy", dict(privacy_cost_mean=0.2)), ("solvers", dict(n_solvers=2))]
 
@@ -207,7 +207,6 @@ def test_unimplemented_axis_raises(axis, params):
     assert set(params) <= set(AXES[axis])
 
 
-def test_solve_exact_rejects_bundles_and_ignores_nonpositive():
+def test_solve_exact_accepts_bundles_and_ignores_nonpositive():
     assert solve_exact([Bid(0, (0,), -1.0), Bid(1, (0,), 2.0)], 2, 1) == [1]
-    with pytest.raises(NotImplementedError):
-        solve_exact([Bid(0, (0, 1), 1.0)], 1, 2)
+    assert solve_exact([Bid(0, (0, 1), 1.0), Bid(1, (1,), -1.0)], 2, 2) == [0]
