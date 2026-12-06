@@ -4,13 +4,16 @@ coarse_posted : 現在の市場。仕様を n_bins 個の区分に粗くまと�
                 買い手は自分の区分の売り手から（仕様の細かい差は見えずに）買う。
 fcfs          : 売り手ごとの定価（費用+上乗せ）。買い手は到着順に、自分の効用が最大の売り手を買う。
 pay_order     : 同じ定価。買い手は予算の大きい順に選ぶ。
-intent        : 未実装（段階1で実装する。ソルバー／AI交渉）。
+intent        : インテント型（sim.engine.intent を既定の Scenario で呼ぶ。中央の厳密解）。
 """
 from __future__ import annotations
 
 import numpy as np
 
+from . import engine
 from .market import Market
+from .scenario import Scenario
+from .world import world_from_market
 
 Trade = tuple[int, int, float]  # (買い手, 売り手, 価格)
 
@@ -66,4 +69,6 @@ def coarse_posted(m: Market, seed: int, n_bins: int = 3, markup: float = 0.2) ->
 
 
 def intent(m: Market, seed: int) -> list[Trade]:
-    raise NotImplementedError("段階1で実装する（ソルバー／AI交渉）")
+    sc = Scenario(n_buyers=m.n_buyers, n_sellers=m.n_sellers)
+    w = world_from_market(m, sc, seed)
+    return [(tr.buyer, tr.items[0], tr.price) for tr in engine.intent(w, sc, seed)]

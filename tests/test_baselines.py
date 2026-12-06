@@ -1,5 +1,6 @@
 import numpy as np
 import pytest
+from scipy.optimize import linear_sum_assignment
 
 from sim.market import efficient_matching, make_market
 from sim.mechanisms import coarse_posted, fcfs, intent, pay_order
@@ -48,6 +49,18 @@ def test_metrics_of_perfect_outcome():
     assert r["unmet_share"] == 0.0
 
 
-def test_intent_is_not_implemented_yet():
-    with pytest.raises(NotImplementedError):
-        intent(make_market(5, 5, 0), seed=0)
+@pytest.mark.parametrize("seed", range(5))
+def test_intent_is_implemented_and_near_efficient(seed):
+    # 中央の厳密解・正確な宣言。費用の和が予算を超える組は除くので（設計 §5）、
+    # 予算を守れる組の中の最適とは 1e-9 まで一致し、予算を見ない最適に対しては 1 に近い。
+    m = make_market(60, 60, seed)
+    trades = intent(m, seed=seed)
+    r = evaluate(m, trades)
+    assert len({i for i, _, _ in trades}) == len(trades)
+    assert len({j for _, j, _ in trades}) == len(trades)
+    assert all(m.c[j] <= p <= m.b[i] for i, j, p in trades)
+    g = m.gain_matrix()
+    w = np.where((g > 0) & (m.c[None, :] <= m.b[:, None]), g, 0.0)
+    rows, cols = linear_sum_assignment(-w)
+    assert r["surplus"] >= w[rows, cols].sum() * (1 - 1e-9)
+    assert 0.99 <= r["efficiency"] <= 1.0 + 1e-9
