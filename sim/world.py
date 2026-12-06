@@ -301,6 +301,8 @@ def world_from_market(m: Market, scenario: Scenario, seed: int) -> World:
     if sc.item_lifetime is None:
         expire = np.full(m.n_sellers, T - 1, dtype=int)
     else:
+        if isinstance(sc.item_lifetime, bool) or not isinstance(sc.item_lifetime, (int, np.integer)):
+            raise ValueError(f"軸4の item_lifetime は整数か None（L={sc.item_lifetime!r}）")
         if sc.item_lifetime < 1:
             raise ValueError(f"軸4の item_lifetime は 1 以上（L={sc.item_lifetime}）")
         expire = np.minimum(listed + sc.item_lifetime - 1, T - 1)

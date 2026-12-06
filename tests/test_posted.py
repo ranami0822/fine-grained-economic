@@ -52,7 +52,9 @@ def _brute_force_posted(w, prices):
 BUN = dict(n_types=3, bundle_share=0.5, bundle_size=2)
 SMALL = {"single-T1": dict(), "bundle-T1": BUN,
          "single-T3": dict(n_periods=3, patience=2, decay=0.7),
-         "bundle-T3": dict(n_periods=3, patience=2, decay=0.7, **BUN)}
+         "bundle-T3": dict(n_periods=3, patience=2, decay=0.7, **BUN),
+         "single-T3-L1": dict(n_periods=3, patience=2, decay=0.7, item_lifetime=1),
+         "bundle-T3-L1": dict(n_periods=3, patience=2, decay=0.7, item_lifetime=1, **BUN)}
 
 
 @pytest.mark.parametrize("markup", [0.2, 1.0])

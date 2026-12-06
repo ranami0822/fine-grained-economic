@@ -364,7 +364,7 @@ class _Options:
 
 def greedy_solutions(world: "World", t: int, buyers: np.ndarray, items: np.ndarray,
                      n_solvers: int, view: float, seed: int, jitter: float = SOLVER_JITTER,
-                     prices: np.ndarray | None = None
+                     prices: np.ndarray | None = None, info: dict | None = None
                      ) -> list[list[tuple[tuple[int, tuple[int, ...]], float]]]:
     """S 個の貪欲 solver の解（設計 §4 軸7）。各解は [((買い手, 品のタプル), 宣言上の余剰), ...]（取った順）。
 
@@ -376,6 +376,7 @@ def greedy_solutions(world: "World", t: int, buyers: np.ndarray, items: np.ndarr
     最良の選択肢の余剰 × (1 + jitter·z) の降順（同点は買い手の番号順。選択肢が無い買い手は何も取らない）。
     各買い手は順に、まだ残っている品で最良の選択肢（_Options.best）を取る。
     prices（定価。§4.1 "posted"）は _Options に渡す（選択肢を定価の規則で絞る）。
+    info（dict）を渡すと、補充（refill）に使う opts・first・seen（どれかの solver に見られた買い手の集合）を入れる。
     """
     opts = _Options(world, t, buyers, items, prices)
     n = world.n_buyers
@@ -383,12 +384,14 @@ def greedy_solutions(world: "World", t: int, buyers: np.ndarray, items: np.ndarr
     first = {int(i): opts.best(int(i), items) for i in elig}
     m = max(1, int(np.floor(view * len(elig) + 0.5)))
     sols = []
+    seen_any: set[int] = set()
     for k in range(n_solvers):
         rng = np.random.default_rng([seed, SOLVER_STREAM, k, t])
         u = rng.random(n)
         z = rng.standard_normal(n)
         seen = [int(i) for i in np.sort(elig[np.argsort(u[elig], kind="stable")[:m]])
                 if first[int(i)] is not None]
+        seen_any.update(seen)
         key = np.array([first[i][1] * (1.0 + jitter * z[i]) for i in seen])
         avail = items.copy()
         sol = []
@@ -401,6 +404,8 @@ def greedy_solutions(world: "World", t: int, buyers: np.ndarray, items: np.ndarr
             avail[list(got[0])] = False
             sol.append(((i, got[0]), got[1]))
         sols.append(sol)
+    if info is not None:
+        info.update(opts=opts, first=first, seen=seen_any)
     return sols
 
 
@@ -428,17 +433,41 @@ def merge(solutions) -> list[tuple[tuple[int, tuple[int, ...]], float]]:
     return out
 
 
+def refill(merged, items: np.ndarray, info: dict
+           ) -> list[tuple[tuple[int, tuple[int, ...]], float]]:
+    """merge の後の補充（設計 §4.1）：どれかの solver に見られたのに採用されなかった買い手が、
+    バッチの最初の最良の選択肢の宣言上の余剰の降順（同点は買い手の番号順）に、merge の後に残っている品で
+    最良の選択肢（_Options.best）を1回だけ取る。返り値は取った順。"""
+    opts, first = info["opts"], info["first"]
+    used = {i for (i, _), _ in merged}
+    avail = items.copy()
+    for (_, its), _ in merged:
+        avail[list(its)] = False
+    rest = sorted((i for i in info["seen"] if i not in used), key=lambda i: (-first[i][1], i))
+    out = []
+    for i in rest:
+        got = opts.best(i, avail)
+        if got is None:
+            continue
+        avail[list(got[0])] = False
+        out.append(((i, got[0]), got[1]))
+    return out
+
+
 def solve_greedy(world: "World", t: int, buyers: np.ndarray, items: np.ndarray,
                  n_solvers: int, view: float, seed: int, how: str = "merge",
                  prices: np.ndarray | None = None
                  ) -> list[tuple[tuple[int, tuple[int, ...]], float]]:
     """S 個の貪欲 solver の競争で採用された取引（買い手の昇順）。設計 §4 軸7・§4.1。
 
-    how="merge"：解を組み合わせる（merge）。"best"：宣言上の余剰の和が最大の解だけ（adopt）。
+    how="merge"：解を組み合わせ（merge）、見られたのに採用されなかった買い手に補充（refill）させる。
+    "best"：宣言上の余剰の和が最大の解だけ（adopt）。
     """
-    sols = greedy_solutions(world, t, buyers, items, n_solvers, view, seed, prices=prices)
+    info: dict = {}
+    sols = greedy_solutions(world, t, buyers, items, n_solvers, view, seed, prices=prices, info=info)
     if how == "merge":
-        return sorted(merge(sols))
+        merged = merge(sols)
+        return sorted(merged + refill(merged, items, info))
     if how == "best":
         return sorted(sols[adopt(sols)])
     raise ValueError(f"軸7の solver_merge は \"merge\" か \"best\"（{how!r}）")

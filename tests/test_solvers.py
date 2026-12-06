@@ -8,7 +8,7 @@ import pytest
 from sim import engine
 from sim.evaluate import evaluate
 from sim.scenario import Scenario
-from sim.solve import (adopt, greedy_solutions, merge, solve_buyer_item, solve_exact,
+from sim.solve import (_Options, adopt, greedy_solutions, merge, solve_buyer_item, solve_exact,
                        solve_greedy)
 from sim.world import make_world
 from test_declare import DECL, OTHER
@@ -106,8 +106,10 @@ def test_solver_draws_are_prefix_across_s():
 
 
 def test_lower_view_fewer_trades_on_average():
+    # S=1 で比べる（§4.1 の補充が入ってから、S=3・見る割合 0.5 では 87.5% の買い手が見られ、
+    # 取引の数が見る割合 1.0 とほぼ同じになる。見る割合の効果は S=1 で確かめる）
     def mean_trades(view):
-        sc = Scenario(n_buyers=40, n_sellers=40, n_solvers=3, solver_view=view)
+        sc = Scenario(n_buyers=40, n_sellers=40, n_solvers=1, solver_view=view)
         return np.mean([len(engine.intent(make_world(sc, s), sc, s)) for s in range(10)])
     assert mean_trades(0.5) < mean_trades(1.0)
 
@@ -252,3 +254,50 @@ def test_merge_default_and_s0_unchanged():
     sc = Scenario(n_buyers=30, n_sellers=30, n_types=3, bundle_share=0.4, n_periods=3)
     w = make_world(sc, 1)
     assert engine.intent(w, sc, 1) == engine.intent(w, replace(sc, solver_merge="best"), 1)
+
+
+# --- §4.1 merge の後の補充（refill） ---
+
+REFILL = [dict(), dict(n_types=3, bundle_share=0.4, bundle_size=2),
+          dict(n_types=3, bundle_share=0.4, bundle_size=2, bundle_candidates_per_type=2),
+          dict(intent_price="posted"), dict(n_periods=3, item_lifetime=1)]
+
+
+@pytest.mark.parametrize("params", REFILL)
+def test_merge_leaves_no_seen_buyer_with_free_option(params):
+    # merge の後、どれかの solver に見られた買い手で取引していない人には、残りの品に正の選択肢が無い
+    # （§4.1「どの solver にも見られなかった買い手だけが取引できない」）
+    n_refilled = 0
+    for seed in range(6):
+        sc = Scenario(n_buyers=40, n_sellers=40, n_solvers=3, solver_view=0.5, **params)
+        w = make_world(sc, seed)
+        prices = w.c * (1.0 + sc.markup) if sc.intent_price == "posted" else None
+        buyers, items = (w.arrive <= 0) & (0 <= w.deadline), w.live(0)
+        info: dict = {}
+        sols = greedy_solutions(w, 0, buyers, items, 3, 0.5, seed, prices=prices, info=info)
+        got = solve_greedy(w, 0, buyers, items, 3, 0.5, seed, "merge", prices=prices)
+        traded = {i for (i, _), _ in got}
+        avail = items.copy()
+        for (_, its), _ in got:
+            avail[list(its)] = False
+        opts = _Options(w, 0, buyers, items, prices)
+        for i in info["seen"] - traded:
+            assert opts.best(i, avail) is None, (seed, i)
+        assert traded <= info["seen"]
+        n_refilled += len(got) - len(merge(sols))
+    assert n_refilled > 0
+
+
+def test_refill_hand_computation():
+    # 2×2（_two_by_two）：A は X 5・Y 4、B は X 4.5・Y 1。解0 が A-X、解1 が B-X だと、merge は A-X だけ。
+    # 補充で B が残りの Y（1）を取る。
+    from sim.solve import refill
+    w = _two_by_two()
+    items = np.ones(2, dtype=bool)
+    buyers = np.ones(2, dtype=bool)
+    opts = _Options(w, 0, buyers, items)
+    first = {0: opts.best(0, items), 1: opts.best(1, items)}
+    merged = merge([[((0, (0,)), first[0][1])], [((1, (0,)), first[1][1])]])
+    assert [i for (i, _), _ in merged] == [0]
+    out = refill(merged, items, dict(opts=opts, first=first, seen={0, 1}))
+    assert [(i, its) for (i, its), _ in out] == [(1, (1,))]
