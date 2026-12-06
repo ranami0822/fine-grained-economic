@@ -9,6 +9,7 @@ AIエージェントが参加する経済で、各自が欲求・興味・条件
 | `research/stage2-liars/` | 段階2：嘘つきが得をしない方法 |
 | `research/stage3-coin/` | 段階3（後で）：コインの循環 |
 | `research/references.md` | 出典と実在確認の状況 |
+| `research/stage1-intent/handoff-literature.md` | 段階1の文献調査の引き継ぎ（別セッション向け） |
 | `research/tools-vetting.md` | 使う候補のプラグイン・スキルの確認状況 |
 | `sim/`, `tests/` | シミュレーションの土台と、そのテスト |
 
