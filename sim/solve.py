@@ -1,12 +1,13 @@
 """勝者決定。入札候補（買い手、品のタプル、余剰）を受け、選ばれた候補の番号を返す。
 
 厳密解：組の候補が無ければ linear_sum_assignment（速い）、あれば MILP（scipy.optimize.milp）。
-乱択の貪欲 solver は後で足す（設計 §4 軸7）。候補を受ける solver は同じ形：
-solve(bids, n_buyers, n_items) -> list[int]。
+候補を受ける solver は同じ形：solve(bids, n_buyers, n_items) -> list[int]。
 組を列挙しない買い手×品の MILP（solve_buyer_item）は World を直接受ける（設計 §4 軸3）。
+乱択の貪欲 solver の競争（solve_greedy）も World を直接受ける（設計 §4 軸7）。
 """
 from __future__ import annotations
 
+import itertools
 from typing import TYPE_CHECKING, NamedTuple, Sequence
 
 import numpy as np
@@ -15,6 +16,10 @@ from scipy.sparse import csr_matrix
 
 if TYPE_CHECKING:
     from .world import World
+
+
+SOLVER_STREAM = 7      # 軸7（solver）の乱数列の番号
+SOLVER_JITTER = 0.05   # 貪欲 solver の順番の揺らぎ（相対。§4 軸7）
 
 
 class Bid(NamedTuple):
@@ -197,3 +202,140 @@ def solve_buyer_item(world: "World", budget: np.ndarray | None = None, at: int |
     for q in chosen:
         got.setdefault(int(var_buyer[q]), []).append(int(var_item[q]))
     return [(i, tuple(sorted(got[i], key=lambda j: (world.item_type[j], j)))) for i in sorted(got)]
+
+
+def _pareto(cand: np.ndarray, price: np.ndarray, score: np.ndarray) -> list[tuple[int, float, float]]:
+    # 価格が高いのに得点が高くない品は、組の最適から外れない（入れ替えて損をしない）ので除く。
+    order = np.lexsort((-score, price))  # 価格の昇順、同じ価格なら得点の降順
+    front, best = [], -np.inf
+    for o in order:
+        if score[o] > best:
+            front.append((int(cand[o]), float(price[o]), float(score[o])))
+            best = score[o]
+    return front
+
+
+def _best_bundle(world: World, i: int, avail: np.ndarray, prices: np.ndarray,
+                 pen: np.ndarray, ok: np.ndarray, factor: float = 1.0
+                 ) -> tuple[tuple[int, ...], float] | None:
+    """組の買い手 i が、残っている品と定価で買う組：組全体の効用が最大で正、価格の和 ≤ 予算。
+
+    欲しい各種類から使える品を1つずつ（すべての組み合わせの中で厳密に最大。各種類は
+    価格と（−不満 − 価格）のパレート前線に絞ってから全部試す）。無ければ None。
+    factor は価値の項の減衰 δ^(t − a_i)（前線は価値の項に依らない）。
+    """
+    fronts = []
+    for tau in np.flatnonzero(world.want[i]):
+        cand = np.flatnonzero((world.item_type == tau) & avail & ok[i])
+        if len(cand) == 0:
+            return None
+        fronts.append(_pareto(cand, prices[cand], -pen[i, cand] - prices[cand]))
+    k = len(fronts)
+    base = k * world.v[i] * (1.0 + world.complementarity) * factor
+    best, best_util = None, 0.0
+    for combo in itertools.product(*fronts):
+        total = sum(p for _, p, _ in combo)
+        if total > world.budget[i]:
+            continue
+        util = base - sum(float(pen[i, j]) for j, _, _ in combo) - total
+        if util > best_util:
+            best, best_util = (tuple(sorted(j for j, _, _ in combo)), total), util
+    return best
+
+
+class _Options:
+    """バッチの選択肢：宣言の世界 world の期 t の値で、買い手 i が残っている品 avail から取れる、
+    宣言上の余剰が最大で正の選択肢（品のタプル、余剰）。無ければ None。費用の和 ≤ 予算（§5）。
+
+    単品：使える品の中で最良。組（M=0）：欲しい各種類から1品ずつの中で厳密に最良（_best_bundle に
+    価格＝費用を渡す。予算が無ければ各種類で最良の品）。組（M≥1）：バッチの最初に残っている品で
+    宣言した上位 M 品の直積（world.bids と同じ候補）の中だけ。
+    """
+
+    def __init__(self, world: "World", t: int, buyers: np.ndarray, items: np.ndarray):
+        self.world, self.t = world, t
+        self.budget = world.budget
+        self.g = world.gain_matrix() if world.decay == 1.0 else world.gain_matrix(t)
+        self.cands: dict[int, list[Bid]] | None = None
+        if world.is_bundle.any():
+            self.pen, self.ok = world.penalty_matrix(), world.feasible_matrix()
+            if world.bundle_candidates >= 1:
+                c, self.cands = world.c, {}
+                for bd in world.bids(at=t, buyers=buyers & world.is_bundle, items=items):
+                    if sum(c[j] for j in bd.items) <= self.budget[bd.buyer]:  # intent の除外と同じ式
+                        self.cands.setdefault(bd.buyer, []).append(bd)
+
+    def best(self, i: int, avail: np.ndarray) -> tuple[tuple[int, ...], float] | None:
+        w = self.world
+        if not w.is_bundle[i]:
+            # 使えない品は価値 0 なので余剰 −c < 0（正の余剰だけ取る）
+            gi = np.where(avail & (w.c <= self.budget[i]), self.g[i], 0.0)
+            j = int(np.argmax(gi))
+            return ((j,), float(gi[j])) if gi[j] > 0 else None
+        if self.cands is not None:
+            opts = [bd for bd in self.cands.get(i, []) if avail[list(bd.items)].all()]
+            if not opts:
+                return None
+            bd = max(opts, key=lambda bd: bd.surplus)  # 同点は候補の順で先のもの
+            return bd.items, bd.surplus
+        f = w.decay_factor(i, self.t)
+        got = _best_bundle(w, i, avail, w.c, self.pen, self.ok, f)
+        if got is None:
+            return None
+        items = tuple(sorted(got[0], key=lambda j: (w.item_type[j], j)))  # 品は種類の昇順
+        surplus = w._bundle_value(i, items, self.pen, self.ok, f) - float(w.c[list(items)].sum())
+        return items, surplus
+
+
+def greedy_solutions(world: "World", t: int, buyers: np.ndarray, items: np.ndarray,
+                     n_solvers: int, view: float, seed: int, jitter: float = SOLVER_JITTER
+                     ) -> list[list[tuple[tuple[int, tuple[int, ...]], float]]]:
+    """S 個の貪欲 solver の解（設計 §4 軸7）。各解は [((買い手, 品のタプル), 宣言上の余剰), ...]（取った順）。
+
+    buyers：このバッチに参加している買い手（期 t にいる、未成立、参加者）。items：残っている品。
+    solver k は乱数列 [seed, 7, k, t] から、全買い手ぶんの一様乱数 u と標準正規 z を引く
+    （引く数は状態に依らない。S 個の解は S+1 個の解の先頭 S 個と同じ）。
+    見る買い手：buyers のうち u が小さい m = max(1, ⌊view·|buyers| + 1/2⌋) 人（view を下げると、
+    見る買い手は view が高いときの部分集合）。順番：各買い手の、バッチの最初に残っている品での
+    最良の選択肢の余剰 × (1 + jitter·z) の降順（同点は買い手の番号順。選択肢が無い買い手は何も取らない）。
+    各買い手は順に、まだ残っている品で最良の選択肢（_Options.best）を取る。
+    """
+    opts = _Options(world, t, buyers, items)
+    n = world.n_buyers
+    elig = np.flatnonzero(buyers)
+    first = {int(i): opts.best(int(i), items) for i in elig}
+    m = max(1, int(np.floor(view * len(elig) + 0.5)))
+    sols = []
+    for k in range(n_solvers):
+        rng = np.random.default_rng([seed, SOLVER_STREAM, k, t])
+        u = rng.random(n)
+        z = rng.standard_normal(n)
+        seen = [int(i) for i in np.sort(elig[np.argsort(u[elig], kind="stable")[:m]])
+                if first[int(i)] is not None]
+        key = np.array([first[i][1] * (1.0 + jitter * z[i]) for i in seen])
+        avail = items.copy()
+        sol = []
+        for q in np.argsort(-key, kind="stable"):
+            i = seen[q]
+            # 最初の最良がまだ残っていれば、それが今も最良（選択肢は減るだけ）
+            got = first[i] if avail[list(first[i][0])].all() else opts.best(i, avail)
+            if got is None:
+                continue
+            avail[list(got[0])] = False
+            sol.append(((i, got[0]), got[1]))
+        sols.append(sol)
+    return sols
+
+
+def adopt(solutions) -> int:
+    """宣言上の余剰の和が最大の解の番号（同点は番号の小さい solver）。"""
+    totals = [sum(s for _, s in sol) for sol in solutions]
+    return int(np.argmax(totals))
+
+
+def solve_greedy(world: "World", t: int, buyers: np.ndarray, items: np.ndarray,
+                 n_solvers: int, view: float, seed: int
+                 ) -> list[tuple[tuple[int, tuple[int, ...]], float]]:
+    """S 個の貪欲 solver の競争で採用された解（買い手の昇順）。設計 §4 軸7。"""
+    sols = greedy_solutions(world, t, buyers, items, n_solvers, view, seed)
+    return sorted(sols[adopt(sols)])

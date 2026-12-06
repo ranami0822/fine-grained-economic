@@ -10,18 +10,19 @@ intent はインテント型：宣言（declare）を通した値で、中央の
 勝者を決める。取引の価値の項は δ^(t − a_i) で減衰する。T=1 なら今までと同じ取引。
 軸5・6（宣言）：intent だけが declare() の宣言後の世界で候補・余剰・価格を計算し、明かす次元が
 0 の買い手（軸6）を除く。他の仕組みは宣言しないので影響を受けない。
+軸7（solver）：n_solvers ≥ 1 なら、intent の各バッチの勝者決定を、S 個の貪欲 solver の競争
+（solve.solve_greedy。宣言上の余剰の和が最大の解を採用）に置き換える。価格の規則は同じ。
 設計：sim-design.md §2・§4・§5。
 """
 from __future__ import annotations
 
-import itertools
 from dataclasses import replace
 from typing import NamedTuple
 
 import numpy as np
 
 from .scenario import Scenario, axis_is_off, check_implemented
-from .solve import solve_buyer_item, solve_exact
+from .solve import _best_bundle, solve_buyer_item, solve_exact, solve_greedy
 from .world import World
 
 DECLARE_STREAM = 5  # 軸5（宣言の誤差）の乱数列の番号
@@ -37,45 +38,6 @@ class Trade(NamedTuple):
 
 def _list_prices(world: World, scenario: Scenario) -> np.ndarray:
     return world.c * (1.0 + scenario.markup)
-
-
-def _pareto(cand: np.ndarray, price: np.ndarray, score: np.ndarray) -> list[tuple[int, float, float]]:
-    # 価格が高いのに得点が高くない品は、組の最適から外れない（入れ替えて損をしない）ので除く。
-    order = np.lexsort((-score, price))  # 価格の昇順、同じ価格なら得点の降順
-    front, best = [], -np.inf
-    for o in order:
-        if score[o] > best:
-            front.append((int(cand[o]), float(price[o]), float(score[o])))
-            best = score[o]
-    return front
-
-
-def _best_bundle(world: World, i: int, avail: np.ndarray, prices: np.ndarray,
-                 pen: np.ndarray, ok: np.ndarray, factor: float = 1.0
-                 ) -> tuple[tuple[int, ...], float] | None:
-    """組の買い手 i が、残っている品と定価で買う組：組全体の効用が最大で正、価格の和 ≤ 予算。
-
-    欲しい各種類から使える品を1つずつ（すべての組み合わせの中で厳密に最大。各種類は
-    価格と（−不満 − 価格）のパレート前線に絞ってから全部試す）。無ければ None。
-    factor は価値の項の減衰 δ^(t − a_i)（前線は価値の項に依らない）。
-    """
-    fronts = []
-    for tau in np.flatnonzero(world.want[i]):
-        cand = np.flatnonzero((world.item_type == tau) & avail & ok[i])
-        if len(cand) == 0:
-            return None
-        fronts.append(_pareto(cand, prices[cand], -pen[i, cand] - prices[cand]))
-    k = len(fronts)
-    base = k * world.v[i] * (1.0 + world.complementarity) * factor
-    best, best_util = None, 0.0
-    for combo in itertools.product(*fronts):
-        total = sum(p for _, p, _ in combo)
-        if total > world.budget[i]:
-            continue
-        util = base - sum(float(pen[i, j]) for j, _, _ in combo) - total
-        if util > best_util:
-            best, best_util = (tuple(sorted(j for j, _, _ in combo)), total), util
-    return best
 
 
 def _online(world: World, order: np.ndarray, buy) -> list[Trade]:
@@ -254,8 +216,20 @@ def declare(world: World, scenario: Scenario, seed: int) -> World:
     return replace(world, v=v, t=t, w=w, hard=hard)
 
 
+def solver_cost(scenario: Scenario) -> float:
+    """solver の費用の合計 S × solver_entry_cost（設計 §4 軸7）。パラメータの範囲も確かめる。
+
+    参入は仕組み全体で1回と解釈し、バッチ（軸4）の数によらない。
+    """
+    S, view, cost = scenario.n_solvers, scenario.solver_view, scenario.solver_entry_cost
+    if S < 0 or int(S) != S or not 0.0 < view <= 1.0 or cost < 0:
+        raise ValueError(f"軸7のパラメータが範囲外（S={S}, view={view}, entry_cost={cost}）")
+    return float(S * cost)
+
+
 def intent(world: World, scenario: Scenario, seed: int) -> list[Trade]:
     check_implemented(scenario)
+    solver_cost(scenario)  # 軸7のパラメータの範囲
     declared = declare(world, scenario, seed)
     participates, _, _ = participant_costs(world, scenario, seed)  # r_i = 0 の買い手は参加しない
     c, b = world.c, world.budget  # 組の買い手の予算は b·k
@@ -268,7 +242,13 @@ def intent(world: World, scenario: Scenario, seed: int) -> list[Trade]:
             continue
         # バッチ：期 t にいる未成立の買い手（期限が t より前の買い手は去っている）と、残っている品。
         # 費用の和が予算を超える候補は除く（価格が売り手の最低価格を下回らないように。§5）
-        if declared.is_bundle.any() and declared.bundle_candidates == 0:
+        if scenario.n_solvers >= 1:
+            # 軸7：S 個の貪欲 solver の競争（乱数列 [seed, 7, k, t]）。バッチにいる参加者と残っている品
+            present = (world.arrive <= t) & (t <= world.deadline)
+            won = solve_greedy(declared, t, ~done & participates & present,
+                               ~taken & (world.listed <= t), scenario.n_solvers,
+                               scenario.solver_view, seed)
+        elif declared.is_bundle.any() and declared.bundle_candidates == 0:
             # 宣言の表現力 M=0（打ち切りなし）：買い手×品の MILP を期 t の宣言の値で解く。
             # 費用の和 ≤ 予算は MILP の予算の制約で表す（§4 軸3）
             pairs = solve_buyer_item(declared, b, at=t, buyers=~done & participates, items=~taken)

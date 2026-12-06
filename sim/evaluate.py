@@ -3,7 +3,8 @@
 すべての軸が切のとき、既存の指標は sim.metrics.evaluate と同じ値になる。
 費用の内訳：mechanism="intent" のときだけ、宣言の費用とプライバシー費用（軸5・6）を
 engine.participant_costs で再計算し（intent と同じ seed・同じ規則）、参加者の効用と全体の余剰から引く。
-mechanism を渡さない呼び出しと他の仕組みでは 0、participation_rate は 1。solver の費用は今 0。
+solver の費用 S × solver_entry_cost（軸7。バッチの数によらず1回）も intent のときだけ全体の余剰から引く。
+mechanism を渡さない呼び出しと他の仕組みでは 0、participation_rate は 1。
 取引の品は items の全品を使う（組の買い手は組全体で価値を持つ。§4 軸3）。
 取引の価値は Trade.period の期で減衰させる（§4 軸4）。
 """
@@ -11,7 +12,7 @@ from __future__ import annotations
 
 import numpy as np
 
-from .engine import Trade, participant_costs
+from .engine import Trade, participant_costs, solver_cost
 from .scenario import Scenario, check_implemented
 from .solve import solve_buyer_item, solve_exact
 from .world import World
@@ -49,9 +50,11 @@ def evaluate(world: World, scenario: Scenario, trades: list[Trade],
         if seed is None:
             raise ValueError('mechanism="intent" の評価には seed が要る（宣言の費用・参加の再計算）')
         participates, declare_i, privacy_i = participant_costs(world, scenario, seed)
+        solver_total = solver_cost(scenario)
     else:
         participates = np.ones(world.n_buyers, dtype=bool)
         declare_i = privacy_i = np.zeros(world.n_buyers)
+        solver_total = 0.0
     ok = world.feasible_matrix()
     opt = optimum(world)
     eff_buyers = {i for i, _ in opt}
@@ -64,8 +67,7 @@ def evaluate(world: World, scenario: Scenario, trades: list[Trade],
     gross = float(sum(world.gains(pairs, periods)))  # 損な取引は負になる。期の減衰込み（§4 軸4）
     declare_cost = float(declare_i.sum())
     privacy_cost = float(privacy_i.sum())
-    solver_cost = 0.0
-    surplus = gross - (declare_cost + privacy_cost + solver_cost)
+    surplus = gross - (declare_cost + privacy_cost + solver_total)
     buyer_util = 0.0 - (declare_i + privacy_i)  # 参加者は取引の成否に依らず費用を払う（0.0 − で -0.0 を出さない）
     for tr, value in zip(trades, world.values(pairs, periods)):
         buyer_util[tr.buyer] += value - tr.price
@@ -85,7 +87,7 @@ def evaluate(world: World, scenario: Scenario, trades: list[Trade],
         "gross_surplus": gross,
         "declare_cost_total": declare_cost,
         "privacy_cost_total": privacy_cost,
-        "solver_cost_total": solver_cost,
+        "solver_cost_total": solver_total,
         "hard_violations": float(sum(not ok[tr.buyer, list(tr.items)].all() for tr in trades)),
         "bundle_trade_rate": (float(np.mean([i in traded for i in bundle_buyers]))
                               if len(bundle_buyers) else float("nan")),

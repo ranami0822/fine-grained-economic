@@ -190,11 +190,14 @@ def test_axis_listing():
     assert Scenario().patience is None
 
 
+# 軸7を実装して全軸が実装済みになった（仕様の変更）。未実装の軸を止める仕組みは、
+# 実装済みの一覧から軸7を一時的に外して確かめる。
 UNIMPLEMENTED = [("solvers", dict(n_solvers=2))]
 
 
 @pytest.mark.parametrize("axis,params", UNIMPLEMENTED)
-def test_unimplemented_axis_raises(axis, params):
+def test_unimplemented_axis_raises(axis, params, monkeypatch):
+    monkeypatch.setattr("sim.scenario.IMPLEMENTED_AXES", frozenset(AXES) - {axis})
     sc = Scenario(n_buyers=10, n_sellers=10, **params)
     with pytest.raises(NotImplementedError, match=axis):
         make_world(sc, 0)

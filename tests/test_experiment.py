@@ -54,7 +54,10 @@ def test_all_off_rows_match_direct_evaluate():
             assert _same(row[k], v), k
 
 
-def test_unimplemented_axis_is_raised():
+def test_unimplemented_axis_is_raised(monkeypatch):
+    # 全軸が実装済み（軸7）なので、軸7を実装済みの一覧から一時的に外して確かめる（仕様の変更）
+    monkeypatch.setattr("sim.scenario.IMPLEMENTED_AXES", frozenset({"pref_margin", "spec_dims",
+                        "bundle", "timing", "declare", "privacy"}))
     with pytest.raises(NotImplementedError):
         run([Scenario(n_buyers=20, n_sellers=20, n_solvers=2)], ["fcfs"], [0])
 
