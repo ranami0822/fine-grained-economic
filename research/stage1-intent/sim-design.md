@@ -90,7 +90,9 @@
 ## 6. 指標（`sim/evaluate.py`）
 既存の指標（surplus、efficiency、n_trades、unmet_share、buyer_utility_mean、low_budget_trade_rate、low_budget_utility_mean）に加えて：
 - `gross_surplus`（本当の値での取引の余剰の和。減衰込み）、`declare_cost_total`、`privacy_cost_total`、`solver_cost_total`、`surplus` = gross − 費用の合計。
-- `efficiency` = surplus / 最適の余剰（最適は本当の値、費用なし）。
+- `efficiency` = surplus / 最適の余剰（最適は本当の値、費用なし、予算を見ない。既存の定義と同じ）。
+- `efficiency_within_budget` = surplus / 予算の中での最適の余剰（費用の和が予算を超える候補を除いた最適）。
+  - 追記（2026-12-06、S1a の実装で分かったこと）：§5 の除外のため、インテント型（中央の厳密解・正確な宣言）は予算を見ない最適には届かない（60×60、seed 0〜19 で既存の evaluate による効率 0.996〜0.9999）。これは H1-3（予算の少ない側は拾い切れない）にあたる損失なので、除外はやめない。予算による損失と、それ以外の損失を分けて見るために、この指標を足す。
 - `hard_violations`（使えない品を受け取った取引の数）、`bundle_trade_rate`（組の買い手のうち成立した割合。組の買い手がいなければ NaN）、`participation_rate`（インテント型に参加した買い手の割合。他の仕組みは 1）。
 - 指標の定義は、すべての軸が切のとき既存の `evaluate` と同じ値になる。
 
@@ -104,7 +106,7 @@
 1. すべての軸が切の Scenario で、新しい仕組みの取引と指標が、既存の `fcfs`・`pay_order`・`coarse_posted`・`evaluate` と一致する（複数 seed）。
 2. 単品のとき、MILP の勝者決定が LSA と同じ余剰になる。
 3. 組のとき、小さな例で、MILP が全列挙の最適と一致する。
-4. どの軸の組み合わせでも：各品は高々1回、各買い手は高々1回、価格 ≤ 予算、インテント型（中央の厳密解・宣言が正確・費用なし）の効率は 1 に近く、どの仕組みも効率 ≤ 1（最適の候補集合の上で）。
+4. どの軸の組み合わせでも：各品は高々1回、各買い手は高々1回、価格 ≤ 予算、インテント型（中央の厳密解・宣言が正確・費用なし）の `efficiency_within_budget` は 1（1e-9 まで）、どの仕組みも効率 ≤ 1（最適の候補集合の上で）。
 5. 同じ seed で同じ結果（再現性）。軸ごとの乱数列が他の軸の値を変えない（軸 X を入れても、軸 Y の値が同じ）。
 6. 既存の 22 件のテストは変えずに通る。ただし `test_intent_is_not_implemented_yet` は、インテント型を実装したので仕様が変わる（下記）。
 
