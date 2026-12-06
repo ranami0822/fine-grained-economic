@@ -8,18 +8,24 @@ intent はインテント型：宣言（declare）を通した値で、中央の
 買い手が順に、その期に残っている品から選び、成立しなければ次の期に再挑戦し、期限で去る。
 インテント型は batch_interval 期ごと（と最後の期）に、その時点にいる未成立の買い手と残っている品で
 勝者を決める。取引の価値の項は δ^(t − a_i) で減衰する。T=1 なら今までと同じ取引。
+軸5・6（宣言）：intent だけが declare() の宣言後の世界で候補・余剰・価格を計算し、明かす次元が
+0 の買い手（軸6）を除く。他の仕組みは宣言しないので影響を受けない。
 設計：sim-design.md §2・§4・§5。
 """
 from __future__ import annotations
 
 import itertools
+from dataclasses import replace
 from typing import NamedTuple
 
 import numpy as np
 
-from .scenario import Scenario, check_implemented
+from .scenario import Scenario, axis_is_off, check_implemented
 from .solve import solve_buyer_item, solve_exact
 from .world import World
+
+DECLARE_STREAM = 5  # 軸5（宣言の誤差）の乱数列の番号
+PRIVACY_STREAM = 6  # 軸6（プライバシー費用）の乱数列の番号
 
 
 class Trade(NamedTuple):
@@ -179,18 +185,79 @@ def coarse_posted(world: World, scenario: Scenario, seed: int) -> list[Trade]:
     return _online(world, _arrival_order(world, seed), buy)
 
 
-def declare(world: World, scenario: Scenario, seed: int) -> World:
-    """インテント型で、買い手の宣言を通した世界（solver が見る値）。
+def revealed_dims(world: World, scenario: Scenario, seed: int) -> tuple[np.ndarray, np.ndarray]:
+    """(r, c_priv)：各買い手が明かす次元数 r_i と、プライバシー費用 c_i^priv（設計 §4 軸6）。
 
-    今は正確な宣言（恒等）。軸5（誤差・粒度）と軸6（明かす次元）はここで値を変える。
-    売り手の仕様・費用と買い手の予算は宣言しない（設計 §4 軸5）。
+    軸6が切なら r_i = D、c_i^priv = 0（乱数は引かない）。入なら乱数列 [seed, 6] から
+    c_i^priv ~ Exp(privacy_cost_mean)、r_i = round(D·max(0, 1 − c_i^priv / privacy_threshold))。
     """
-    return world
+    sc, n, D = scenario, world.n_buyers, world.spec_dims
+    if axis_is_off(sc, "privacy"):
+        return np.full(n, D, dtype=int), np.zeros(n)
+    if sc.privacy_cost_mean < 0 or sc.privacy_threshold <= 0:
+        raise ValueError(f"軸6のパラメータが範囲外（mean={sc.privacy_cost_mean}, "
+                         f"threshold={sc.privacy_threshold}）")
+    c_priv = np.random.default_rng([seed, PRIVACY_STREAM]).exponential(sc.privacy_cost_mean, size=n)
+    r = np.rint(D * np.maximum(0.0, 1.0 - c_priv / sc.privacy_threshold)).astype(int)
+    return r, c_priv
+
+
+def participant_costs(world: World, scenario: Scenario, seed: int
+                      ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """(participates, declare_cost, privacy_cost)：インテント型の買い手ごとの参加と費用。
+
+    参加は r_i ≥ 1。参加者は取引の成否に依らず、宣言の費用 κ_d·r_i とプライバシー費用
+    c_i^priv·r_i / D を払う（設計 §4 軸5・軸6）。不参加者の費用は 0。
+    """
+    if scenario.declare_cost < 0:
+        raise ValueError(f"declare_cost は 0 以上（{scenario.declare_cost}）")
+    r, c_priv = revealed_dims(world, scenario, seed)
+    part = r >= 1
+    declare_cost = np.where(part, scenario.declare_cost * r, 0.0)
+    privacy_cost = np.where(part, c_priv * r / world.spec_dims, 0.0)
+    return part, declare_cost, privacy_cost
+
+
+def declare(world: World, scenario: Scenario, seed: int) -> World:
+    """インテント型で、買い手の宣言を通した世界（solver が見る値）。設計 §4 軸5・軸6。
+
+    軸5：乱数列 [seed, 5] から t̂ = 丸め(clip(t + σz, 0, 1))、ŵ = w·exp(σz')、v̂ = v·exp(σz'')
+    （z は標準正規。σ=0 なら引かない）。L ≥ 1 なら t̂ を [0,1] の L 等分の区間の中央に丸める。
+    必須条件も t̂ で判定される。軸6：明かさない次元（番号の大きい方から D − r_i 個）は
+    重み 0・必須でない、として宣言する。r_i = 0 の買い手は参加しない（intent が除く）。
+    売り手の仕様・費用、買い手の予算・欲しい種類は宣言しない。軸5・6が切なら world そのもの。
+    """
+    sc = scenario
+    if sc.declare_noise < 0 or sc.declare_levels < 0:
+        raise ValueError(f"軸5のパラメータが範囲外（σ={sc.declare_noise}, L={sc.declare_levels}）")
+    hide = not axis_is_off(sc, "privacy")
+    if sc.declare_noise == 0 and sc.declare_levels == 0 and not hide:
+        return world
+    v, t, w, hard = world.v, world.t, world.w, world.hard
+    if sc.declare_noise > 0:
+        rng = np.random.default_rng([seed, DECLARE_STREAM])
+        sigma = sc.declare_noise
+        z_t = rng.standard_normal(t.shape)
+        z_w = rng.standard_normal(w.shape)
+        z_v = rng.standard_normal(v.shape)
+        t = np.clip(t + sigma * z_t, 0.0, 1.0)
+        w = w * np.exp(sigma * z_w)
+        v = v * np.exp(sigma * z_v)
+    if sc.declare_levels >= 1:
+        L = sc.declare_levels
+        t = (np.minimum(np.floor(t * L), L - 1) + 0.5) / L
+    if hide:
+        r, _ = revealed_dims(world, sc, seed)
+        hidden = np.arange(world.spec_dims)[None, :] >= r[:, None]
+        w = np.where(hidden, 0.0, w)
+        hard = hard & ~hidden
+    return replace(world, v=v, t=t, w=w, hard=hard)
 
 
 def intent(world: World, scenario: Scenario, seed: int) -> list[Trade]:
     check_implemented(scenario)
     declared = declare(world, scenario, seed)
+    participates, _, _ = participant_costs(world, scenario, seed)  # r_i = 0 の買い手は参加しない
     c, b = world.c, world.budget  # 組の買い手の予算は b·k
     T, step = world.n_periods, scenario.batch_interval
     taken = np.zeros(world.n_sellers, dtype=bool)
@@ -204,10 +271,10 @@ def intent(world: World, scenario: Scenario, seed: int) -> list[Trade]:
         if declared.is_bundle.any() and declared.bundle_candidates == 0:
             # 宣言の表現力 M=0（打ち切りなし）：買い手×品の MILP を期 t の宣言の値で解く。
             # 費用の和 ≤ 予算は MILP の予算の制約で表す（§4 軸3）
-            pairs = solve_buyer_item(declared, b, at=t, buyers=~done, items=~taken)
+            pairs = solve_buyer_item(declared, b, at=t, buyers=~done & participates, items=~taken)
             won = list(zip(pairs, declared.gains(pairs, [t] * len(pairs))))
         else:
-            bids = [bd for bd in declared.bids(at=t, buyers=~done, items=~taken)
+            bids = [bd for bd in declared.bids(at=t, buyers=~done & participates, items=~taken)
                     if sum(c[j] for j in bd.items) <= b[bd.buyer]]
             won = [((bids[k].buyer, bids[k].items), bids[k].surplus)
                    for k in solve_exact(bids, world.n_buyers, world.n_sellers)]

@@ -61,7 +61,8 @@ def run(scenarios: list[Scenario], mechanisms: list[str], seeds: list[int]) -> l
         for seed in seeds:
             world = make_world(sc, seed)
             for mech in mechanisms:
-                metrics = evaluate(world, sc, MECHANISMS[mech](world, sc, seed))
+                metrics = evaluate(world, sc, MECHANISMS[mech](world, sc, seed),
+                                   mechanism=mech, seed=seed)
                 rows.append({**params, "active_axes": axes, "mechanism": mech, "seed": seed,
                              **metrics, "commit": commit})
     return rows

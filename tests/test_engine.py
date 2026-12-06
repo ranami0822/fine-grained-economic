@@ -190,8 +190,7 @@ def test_axis_listing():
     assert Scenario().patience is None
 
 
-UNIMPLEMENTED = [("declare", dict(declare_noise=0.1)),
-                 ("privacy", dict(privacy_cost_mean=0.2)), ("solvers", dict(n_solvers=2))]
+UNIMPLEMENTED = [("solvers", dict(n_solvers=2))]
 
 
 @pytest.mark.parametrize("axis,params", UNIMPLEMENTED)
