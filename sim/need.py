@@ -36,6 +36,7 @@ FCFS_STREAM = 23    # 先着順の順番
 
 FUND_MARGIN = 1e-7  # §3.1 お金の制約の右辺の余裕（MILP の許容誤差で Σcap がわずかに Σc を下回らないように）
 TARGET_GRID = 101   # collect="target" で R を探す格子の点の数
+MILP_TIME_LIMIT = 60.0  # §3.1 の MILP の時間の上限（秒）。超えたら「時間切れ」として結果に記録する
 
 
 @dataclass(frozen=True)
@@ -178,17 +179,28 @@ def make_need_world(sc: NeedScenario, seed: int) -> NeedWorld:
 # ---- §3.1 分配 ----
 
 def allocate(world: NeedWorld, funding: bool = True) -> np.ndarray:
-    """Σ d_i f_ij x_ij を最大にする分配。assign（無ければ −1）を返す。
+    """Σ d_i f_ij x_ij を最大にする分配。assign（無ければ −1）を返す（allocate_info の assign）。"""
+    return allocate_info(world, funding)[0]
+
+
+def allocate_info(world: NeedWorld, funding: bool = True) -> tuple[np.ndarray, dict]:
+    """Σ d_i f_ij x_ij を最大にする分配と、解いたときの情報。
 
     変数は f_ij > 0 の組だけ（合わない品を、お金の制約を緩めるためだけに渡すことはしない）。
     funding=False はお金の制約なしの上限（§4 の分母）。価格・予算・資産の大小は目的に入れない。
+    MILP は時間の上限 MILP_TIME_LIMIT 秒で打ち切る。情報 status："ok"、"no_fit"（合う組が無い）、
+    "timeout"（時間内に解が無い。assign はすべて −1）、"timeout_feasible"（時間内の最良の解。最適とは限らない）。
+    お金の制約は解いたあとに正確に確かめ直し、許容誤差で破れていたら、目的への寄与（d·f）の小さい順に
+    cap − c が負の受け取りを外して直す（"repaired" に外した数）。
     """
     n, m = world.n_buyers, world.n_sellers
     f = world.fit_matrix()
     ii, jj = np.nonzero(f > 0)
     assign = np.full(n, -1, dtype=int)
+    info = {"status": "ok", "gap": 0.0, "repaired": 0}
     if len(ii) == 0:
-        return assign
+        info["status"] = "no_fit"
+        return assign, info
     nv = len(ii)
     obj = world.d[ii] * f[ii, jj]
     rows = [np.zeros((n, nv)), np.zeros((m, nv))]
@@ -201,12 +213,33 @@ def allocate(world: NeedWorld, funding: bool = True) -> np.ndarray:
         lo.append(np.array([FUND_MARGIN]))
         hi.append(np.array([np.inf]))
     res = milp(c=-obj, constraints=LinearConstraint(np.vstack(rows), np.concatenate(lo), np.concatenate(hi)),
-               integrality=np.ones(nv), bounds=Bounds(0.0, 1.0), options={"mip_rel_gap": 0.0})
+               integrality=np.ones(nv), bounds=Bounds(0.0, 1.0),
+               options={"mip_rel_gap": 0.0, "time_limit": MILP_TIME_LIMIT, "disp": False})
     if res.x is None:
+        if res.status == 1:  # 時間・繰り返しの上限
+            info["status"] = "timeout"
+            return assign, info
+        if funding and res.status == 2:  # お金の制約を満たす分配が無い（x = 0 も許容誤差で落ちたとき）
+            return assign, info
         raise RuntimeError(f"MILP が解けなかった：{res.message}")
+    if res.status == 1:
+        info["status"] = "timeout_feasible"
+    info["gap"] = float(getattr(res, "mip_gap", 0.0) or 0.0)
     x = np.round(res.x).astype(bool)
     assign[ii[x]] = jj[x]
-    return assign
+    if funding:
+        win = np.flatnonzero(assign >= 0)
+        slack = float((world.cap[win] - world.c[assign[win]]).sum())
+        if slack < 0:
+            neg = [i for i in win if world.cap[i] - world.c[assign[i]] < 0]
+            neg.sort(key=lambda i: (world.d[i] * f[i, assign[i]], i))
+            for i in neg:
+                if slack >= 0:
+                    break
+                slack -= world.cap[i] - world.c[assign[i]]
+                assign[i] = -1
+                info["repaired"] += 1
+    return assign, info
 
 
 # ---- §3.2 金額 ----
@@ -295,6 +328,29 @@ def _settle(world: NeedWorld, assign: np.ndarray, omega: np.ndarray, R: float):
     return price, payout
 
 
+def search_R(world: NeedWorld, assign: np.ndarray, omega: np.ndarray, r_cost: float, r_max: float,
+             g_ref: float) -> float:
+    """collect="target" の R：[r_cost, r_max] で、取引後のジニ係数（品も数える）が g_ref 以下になる最大の R。
+    格子（TARGET_GRID 点）で満たす最大の点を探し、次の格子点とのあいだを二分法で詰める
+    （ジニ係数は R に単調とは限らないので近似）。満たす点が無ければ r_cost。"""
+    def ok(r):
+        p, pay = _settle(world, assign, omega, r)
+        return gini(_wealth(world, assign, p, pay)) <= g_ref + 1e-12
+
+    grid = np.linspace(r_cost, r_max, TARGET_GRID)
+    good = [g for g in grid if ok(g)]
+    if not good:
+        return r_cost
+    R = float(good[-1])
+    if R < r_max:
+        lo, hi = R, float(grid[np.searchsorted(grid, R, side="right")])
+        for _ in range(50):
+            mid = 0.5 * (lo + hi)
+            lo, hi = (mid, hi) if ok(mid) else (lo, mid)
+        R = lo
+    return R
+
+
 def need_solver(world: NeedWorld, sc: NeedScenario, seed: int) -> NeedResult:
     """§3 システムが分配と金額を決める。市場の原理は使わない。
 
@@ -303,11 +359,13 @@ def need_solver(world: NeedWorld, sc: NeedScenario, seed: int) -> NeedResult:
     次の格子点とのあいだを二分法で詰める（ジニ係数は R に単調とは限らないので近似）。
     満たす点が無ければ R = Σc（合意なしは need_evaluate が数える）。
     """
-    assign = allocate(world, funding=True)
+    assign, ainfo = allocate_info(world, funding=True)
     win = assign >= 0
     if not win.any():
         return NeedResult(assign=assign, price=np.zeros(world.n_buyers), payout=np.zeros(world.n_sellers),
-                          empty=True, collected=0.0, info={"R_cost": 0.0})
+                          empty=True, collected=0.0,
+                          info={"R_cost": 0.0, "milp_status": ainfo["status"], "milp_gap": ainfo["gap"],
+                                "repaired": ainfo["repaired"]})
     omega = price_weights(world, sc)
     sold = np.bincount(assign[win], minlength=world.n_sellers)
     r_cost = float((sold * world.c).sum())
@@ -315,23 +373,11 @@ def need_solver(world: NeedWorld, sc: NeedScenario, seed: int) -> NeedResult:
     if sc.collect == "target":
         r_max = max(r_cost, min(float(world.G[sold > 0].sum()), float(world.cap[win].sum())))
         g_ref = gini(wealth_after(world, market_fcfs(world, sc, seed)))
-
-        def ok(r):
-            p, pay = _settle(world, assign, omega, r)
-            return gini(_wealth(world, assign, p, pay)) <= g_ref + 1e-12
-
-        grid = np.linspace(r_cost, r_max, TARGET_GRID)
-        good = [g for g in grid if ok(g)]
-        if good:
-            R = float(good[-1])
-            if R < r_max:
-                lo, hi = R, float(grid[np.searchsorted(grid, R, side="right")])
-                for _ in range(50):
-                    mid = 0.5 * (lo + hi)
-                    lo, hi = (mid, hi) if ok(mid) else (lo, mid)
-                R = lo
+        R = search_R(world, assign, omega, r_cost, r_max, g_ref)
     price, payout = _settle(world, assign, omega, R)
-    return NeedResult(assign=assign, price=price, payout=payout, collected=R, info={"R_cost": r_cost})
+    return NeedResult(assign=assign, price=price, payout=payout, collected=float(price.sum()),
+                      info={"R_cost": r_cost, "R_target": R, "milp_status": ainfo["status"],
+                            "milp_gap": ainfo["gap"], "repaired": ainfo["repaired"]})
 
 
 # ---- §3.4 比べる相手（今の市場） ----
@@ -386,8 +432,8 @@ def _rank_corr(x: np.ndarray, y: np.ndarray) -> float:
 def need_evaluate(world: NeedWorld, sc: NeedScenario, res: NeedResult, seed: int) -> dict:
     """§4 の指標を平らな dict で返す。
 
-    参考の市場の余剰は、この世界に価値 v が無いので、価値を cap_i·f_ij（払える上限×合い具合）で
-    代わりに置いた Σ(cap_i f_ij − c_j)（成立分）。これまでの物差しとは定義が違う（参考のみ）。
+    市場の余剰（参考）は出さない：この世界に価値 v が無く、代わりに払える上限を価値に置くと、
+    豊かな人に配るほど高く数える物差しになるため（2026-12-06 のレビュー）。
     """
     f = world.fit_matrix()
     win = res.assign >= 0
@@ -403,6 +449,13 @@ def need_evaluate(world: NeedWorld, sc: NeedScenario, res: NeedResult, seed: int
     out = {
         "n_trades": int(win.sum()),
         "no_allocation": int(res.empty),
+        # 成立なしの理由（need_solver だけ）：合う組が無い／MILP の時間切れ
+        "no_fit": int(res.info.get("milp_status") == "no_fit"),
+        "milp_timeout": int(str(res.info.get("milp_status", "")).startswith("timeout")),
+        "funding_repaired": int(res.info.get("repaired", 0)),
+        # お金の制約の余裕 Σ(cap − c)（受け取った人）と、制約が分配を変えたか（上限より目的が小さい）
+        "funding_slack": float((world.cap[wi] - world.c[wj]).sum()),
+        "funding_changed": int(met < upper - 1e-9),
         "need_met_share": met / upper if upper > 0 else float("nan"),
         "unmet_need_share": float(world.d[~win].sum() / world.d.sum()),
         "collected": float(res.price.sum()),
@@ -442,5 +495,4 @@ def need_evaluate(world: NeedWorld, sc: NeedScenario, res: NeedResult, seed: int
     out["sellers_ok"] = int(sellers_ok)
     out["gini_ok"] = int(gini_ok)
     out["agreement"] = int(buyers_ok and sellers_ok and gini_ok)
-    out["market_surplus_ref"] = float((world.cap[wi] * f[wi, wj] - world.c[wj]).sum())
     return out

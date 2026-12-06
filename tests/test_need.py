@@ -8,7 +8,8 @@ import numpy as np
 import pytest
 
 from sim.need import (NEED_MECHANISMS, NeedScenario, NeedWorld, allocate, gini, make_need_world,
-                      need_evaluate, need_solver, price_weights, water_fill, wealth_after,
+                      need_evaluate, need_solver, price_weights, water_fill, wealth_after, _settle, search_R,
+                      allocate_info, market_fcfs,
                       wealth_before)
 from sim.need_experiment import grid, run, write_csv
 
@@ -179,6 +180,8 @@ def test_target_collects_at_least_cost_and_keeps_gini_when_possible(seed):
     r_tgt = need_solver(w, replace(sc, collect="target"), seed)
     assert np.array_equal(r_cost.assign, r_tgt.assign)
     assert r_tgt.collected >= r_cost.collected - 1e-12
+    # 生成した世界では品も数えた格差の制約が効かず、target は費用の和より多く集めて売り手の目標に回す
+    assert r_tgt.collected > r_cost.collected + 1e-9
     m_cost = need_evaluate(w, sc, r_cost, seed)
     m_tgt = need_evaluate(w, sc, r_tgt, seed)
     if m_cost["gini_ok"]:
@@ -309,3 +312,79 @@ def test_evaluate_gini_uses_wealth_with_goods():
     fc = NEED_MECHANISMS["market_fcfs"](w, sc, 3)
     assert m["gini_fcfs"] == pytest.approx(gini(wealth_after(w, fc)))
     assert m["gini_ok"] == int(m["gini_after"] <= m["gini_fcfs"] + 1e-12)
+
+
+# ---- レビューの指摘で足した：target の R、売り手への支払いの向き、お金の制約の直し、時間切れ ----
+
+def _gini_at(w, sc, res, r):
+    p, pay = _settle(w, res.assign, price_weights(w, sc), r)
+    win = res.assign >= 0
+    got = np.zeros(w.n_buyers)
+    got[win] = w.c[res.assign[win]]
+    sold = np.bincount(res.assign[win], minlength=w.n_sellers)
+    return gini(np.concatenate([w.A - p + got, w.B + (w.k - sold) * w.c + pay]))
+
+
+def test_search_R_largest_within_limit_and_fallback():
+    # 基準のジニ係数 g_ref を、Σc のときと上限のときのあいだに置くと、R はその内側で、満たす最大の点になる。
+    # g_ref を格子のどの点より下に置くと、R = Σc（満たす点が無い）。上限のときより上に置くと、R = 上限。
+    sc = NeedScenario(n_buyers=60, n_sellers=30)
+    found = 0
+    for seed in range(6):
+        w = make_need_world(sc, seed)
+        res = need_solver(w, sc, seed)
+        omega = price_weights(w, sc)
+        win = res.assign >= 0
+        sold = np.bincount(res.assign[win], minlength=w.n_sellers)
+        r_cost = res.info["R_cost"]
+        r_max = max(r_cost, min(w.G[sold > 0].sum(), w.cap[win].sum()))
+        g_lo, g_hi = _gini_at(w, sc, res, r_cost), _gini_at(w, sc, res, r_max)
+        if not g_hi > g_lo + 1e-6:
+            continue
+        found += 1
+        g_ref = 0.5 * (g_lo + g_hi)
+        R = search_R(w, res.assign, omega, r_cost, r_max, g_ref)
+        assert r_cost < R < r_max
+        assert _gini_at(w, sc, res, R) <= g_ref + 1e-12
+        assert _gini_at(w, sc, res, R + (r_max - r_cost) / 100) > g_ref + 1e-12
+        # 格子のあいだを二分法で詰めている：R のすぐ上（格子の幅の 1e-9 倍）で破れる
+        assert _gini_at(w, sc, res, R + (r_max - r_cost) * 1e-9) > g_ref + 1e-12
+        # ジニ係数は R に単調とは限らないので、格子の最小より下に置いて「満たす点が無い」を作る
+        g_min = min(_gini_at(w, sc, res, g) for g in np.linspace(r_cost, r_max, 101))
+        assert search_R(w, res.assign, omega, r_cost, r_max, g_min - 1e-3) == r_cost
+        assert search_R(w, res.assign, omega, r_cost, r_max, g_hi + 1e-3) == pytest.approx(r_max)
+    assert found > 0
+
+
+def test_settle_pays_extra_to_poorer_seller():
+    # 2人の売り手がどちらも1個売る。費用を払った残りは、資産の少ない売り手1に先に回る。
+    w = _hand_world(d=[0.5, 0.5], A=[10.0, 10.0], c=[0.2, 0.2], k=[1, 1], G=[1.0, 1.0], B=[5.0, 0.5])
+    sc = NeedScenario(n_buyers=2, n_sellers=2)
+    res = need_solver(w, sc, 0)
+    assert (res.assign >= 0).all()
+    _, pay = _settle(w, res.assign, price_weights(w, sc), 1.0)  # 費用の和 0.4 を超える 0.6
+    assert pay.tolist() == pytest.approx([0.2, 0.8])
+
+
+def test_funding_is_repaired_exactly():
+    # 許容誤差の内側で Σ(cap − c) がわずかに負になる例を、解いたあとに直す
+    w = _hand_world(d=[0.5, 0.6], A=[0.5 / 0.3, 0.5 / 0.3], c=[0.5000001], k=[2])
+    assign, info = allocate_info(w)
+    win = assign >= 0
+    assert (w.cap[win] - w.c[assign[win]]).sum() >= 0
+    res = need_solver(w, NeedScenario(n_buyers=2, n_sellers=1), 0)
+    assert res.collected == pytest.approx(res.price.sum(), abs=1e-15)
+    assert res.payout.sum() == pytest.approx(res.price.sum(), abs=1e-12)
+
+
+def test_timeout_is_an_explicit_outcome(monkeypatch):
+    import sim.need as need
+
+    class R:
+        x, status, message = None, 1, "time limit"
+
+    monkeypatch.setattr(need, "milp", lambda **kw: R())
+    w = _hand_world(d=[0.5], A=[10.0], c=[0.2], k=[1])
+    sc = NeedScenario(n_buyers=1, n_sellers=1)
+    res = need_solver(w, sc, 0)
+    assert res.empty and res.info["milp_status"] == "timeout"
