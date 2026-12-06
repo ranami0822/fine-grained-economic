@@ -1,8 +1,8 @@
 """仕組み。すべて (world, scenario, seed) -> list[Trade]。
 
 fcfs / pay_order / coarse_posted は既存の sim.mechanisms と同じ手順（すべての軸が切なら同じ取引）。
-intent はインテント型：宣言（declare）を通した値で入札候補を作り、中央の厳密解で勝者を決める
-（組の候補があれば MILP）。
+intent はインテント型：宣言（declare）を通した値で、中央の厳密解で勝者を決める
+（組の買い手がいれば MILP。宣言の表現力 M=0 なら買い手×品の形、M≥1 なら上位 M 品の直積の候補）。
 価格は個別価格（設計 §5）。設計：sim-design.md §2・§4・§5。
 """
 from __future__ import annotations
@@ -13,7 +13,7 @@ from typing import NamedTuple
 import numpy as np
 
 from .scenario import Scenario, check_implemented
-from .solve import solve_exact
+from .solve import solve_buyer_item, solve_exact
 from .world import World
 
 
@@ -156,13 +156,20 @@ def intent(world: World, scenario: Scenario, seed: int) -> list[Trade]:
     declared = declare(world, scenario, seed)
     c, b = world.c, world.budget  # 組の買い手の予算は b·k
     # 費用の和が予算を超える候補は除く（価格が売り手の最低価格を下回らないように。§5）
-    bids = [bd for bd in declared.bids() if sum(c[j] for j in bd.items) <= b[bd.buyer]]
+    if declared.is_bundle.any() and declared.bundle_candidates == 0:
+        # 宣言の表現力 M=0（打ち切りなし）：買い手×品の MILP を宣言の値で解く。
+        # 費用の和 ≤ 予算は MILP の予算の制約で表す（§4 軸3）
+        pairs = solve_buyer_item(declared, b)
+        won = list(zip(pairs, declared.gains(pairs)))
+    else:
+        bids = [bd for bd in declared.bids() if sum(c[j] for j in bd.items) <= b[bd.buyer]]
+        won = [((bids[k].buyer, bids[k].items), bids[k].surplus)
+               for k in solve_exact(bids, world.n_buyers, world.n_sellers)]
     trades: list[Trade] = []
-    for k in solve_exact(bids, world.n_buyers, world.n_sellers):
-        bd = bids[k]
-        cost = float(sum(c[j] for j in bd.items))
-        price = min(cost + scenario.intent_share * bd.surplus, float(b[bd.buyer]))
-        trades.append(Trade(bd.buyer, bd.items, price, 0))
+    for (buyer, items), surplus in won:
+        cost = float(sum(c[j] for j in items))
+        price = min(cost + scenario.intent_share * surplus, float(b[buyer]))
+        trades.append(Trade(buyer, items, price, 0))
     return trades
 
 

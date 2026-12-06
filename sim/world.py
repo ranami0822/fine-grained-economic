@@ -35,7 +35,7 @@ class World:
     want: np.ndarray        # (n_buyers, K) bool。単品の買い手は1種類、組の買い手は k 種類が True
     is_bundle: np.ndarray   # (n_buyers,) bool。組の買い手か
     complementarity: float  # γ：組の価値 = k·v·(1+γ) − Σ不満の項
-    bundle_candidates: int  # M：組の候補は各種類の上位 M 品の直積
+    bundle_candidates: int  # M：宣言の表現力。0 は打ち切りなし、M≥1 は各種類の上位 M 品の直積
 
     @property
     def n_buyers(self) -> int:
@@ -126,11 +126,14 @@ class World:
         単品の買い手：（買い手、品）、行優先の順。組の買い手：欲しい各種類で単品の余剰
         （v − 不満 − 費用、使える品だけ）が大きい上位 M 品の直積（M^k 通り）。単品の候補の後に、
         買い手の昇順で並べる。品のタプルは種類の昇順。
+        M=0（打ち切りなし）で組の買い手がいるときは列挙しない（solve.solve_buyer_item を使う）。
         """
         g = self.gain_matrix()
         out = [Bid(int(i), (int(j),), float(g[i, j])) for i, j in zip(*np.nonzero(g > 0))]
         if not self.is_bundle.any():
             return out
+        if self.bundle_candidates < 1:
+            raise ValueError("M=0（打ち切りなし）の組の候補は列挙しない。solve.solve_buyer_item を使う")
         pen, ok = self.penalty_matrix(), self.feasible_matrix()
         for i in np.flatnonzero(self.is_bundle):
             top = []

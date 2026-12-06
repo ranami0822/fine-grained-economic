@@ -10,7 +10,7 @@ import numpy as np
 
 from .engine import Trade
 from .scenario import Scenario, check_implemented
-from .solve import solve_exact
+from .solve import solve_buyer_item, solve_exact
 from .world import World
 
 
@@ -18,9 +18,13 @@ def optimum(world: World, within_budget: bool = False) -> list[tuple[int, tuple[
     """比較の上限：本当の値・費用なしで、余剰が最大の（買い手、品のタプル）の組。
 
     within_budget=False：予算を見ない（既存の定義）。True：費用の和が予算（組の買い手は b·k）を
-    超える候補を除いた最適（§6 efficiency_within_budget）。組の候補は各種類の上位 M 品の直積に
-    打ち切っている（§4 軸3。候補の上の最適であって、全列挙の最適の近似）。
+    超える候補を除いた最適（§6 efficiency_within_budget）。
+    組の買い手がいれば、組を列挙しない買い手×品の MILP（solve_buyer_item）で厳密に解く。
+    宣言の表現力 M（bundle_candidates_per_type）には依らない（§4 軸3、改訂 2026-12-06）。
+    組が無ければ既存と同じ候補の LSA。
     """
+    if world.is_bundle.any():
+        return solve_buyer_item(world, world.budget if within_budget else None)
     bids = world.bids()
     if within_budget:
         budget = world.budget

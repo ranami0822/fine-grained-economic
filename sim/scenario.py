@@ -33,7 +33,7 @@ class Scenario:
     bundle_share: float = 0.0
     bundle_size: int = 2
     complementarity: float = 0.5
-    bundle_candidates_per_type: int = 4
+    bundle_candidates_per_type: int = 0  # 宣言の表現力 M。0 は打ち切りなし（§4 軸3）
     # 軸4 時期と減衰
     n_periods: int = 1
     patience: int | None = None  # None は n_periods（最後まで待てる）
