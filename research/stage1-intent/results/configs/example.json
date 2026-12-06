@@ -1,0 +1,10 @@
+{
+  "base": {"n_buyers": 60, "n_sellers": 60},
+  "axes": {
+    "pref_concentration": [0, 0.8],
+    "spec_dims": [1, 3],
+    "hard_share": [0, 0.5]
+  },
+  "mechanisms": ["fcfs", "pay_order", "coarse_posted", "intent"],
+  "seeds": [0, 1]
+}
