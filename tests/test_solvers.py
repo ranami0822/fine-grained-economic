@@ -8,7 +8,8 @@ import pytest
 from sim import engine
 from sim.evaluate import evaluate
 from sim.scenario import Scenario
-from sim.solve import greedy_solutions, solve_buyer_item, solve_exact
+from sim.solve import (adopt, greedy_solutions, merge, solve_buyer_item, solve_exact,
+                       solve_greedy)
 from sim.world import make_world
 from test_declare import DECL, OTHER
 
@@ -76,6 +77,8 @@ def test_one_buyer_greedy_is_exact_for_bundles(M, k):
 
 
 # --- S を増やすと宣言上の余剰の和が減らない（同じ乱数で、S 個の解は S+1 個の解の先頭） ---
+# "best"（最大の解だけを採用）の性質。§4.1 で既定が "merge" になったので solver_merge="best" を明示する
+# （"merge" は解を組み合わせる貪欲なので S について単調とは限らない）。
 
 MONO = [dict(), dict(spec_dims=2, hard_share=0.3, declare_noise=0.2),
         dict(n_types=3, bundle_share=0.4, bundle_size=2),
@@ -87,7 +90,8 @@ def test_more_solvers_never_lower_declared_surplus(params):
     strict = 0
     for seed in range(6):
         totals = [_declared_total(Scenario(n_buyers=30, n_sellers=30, n_solvers=S, solver_view=0.7,
-                                           **params), seed) for S in range(1, 6)]
+                                           solver_merge="best", **params), seed)
+                  for S in range(1, 6)]
         assert all(a <= b + 1e-12 for a, b in zip(totals, totals[1:])), totals
         strict += totals[-1] > totals[0] + 1e-12
     assert strict > 0  # 競争が効く（採用の規則が最大を選んでいる）
@@ -126,6 +130,7 @@ def test_solver_cost_is_s_times_entry_cost(timing):
 
 
 @pytest.mark.parametrize("bad", [dict(n_solvers=-1), dict(n_solvers=1, solver_view=0.0),
+                                 dict(n_solvers=1, solver_merge="union"),
                                  dict(n_solvers=1, solver_view=1.5),
                                  dict(n_solvers=1, solver_entry_cost=-0.1)])
 def test_bad_solver_params_raise(bad):
@@ -184,3 +189,66 @@ def test_axis1234567_trades_are_valid(params):
         assert r["efficiency"] <= 1.0 + 1e-9, name
         assert r["surplus"] == pytest.approx(r["gross_surplus"] - r["declare_cost_total"]
                                              - r["privacy_cost_total"] - r["solver_cost_total"])
+
+
+# --- §4.1 solver の解の組み合わせ（merge） ---
+
+def test_merge_hand_computation():
+    # 解0（和 7）：A-X 5、B-Y 2。解1（和 6）：C-Y 4、B-Z 2。解2（和 4.5）：C-W 3、D-X 1.5。
+    # 解0 から A-X・B-Y。解1 の C-Y（4）は Y が使用済み、B-Z は B が使用済み。解2 の C-W（3）は採用、
+    # D-X は X が使用済み。→ A-X、B-Y、C-W（和 10）。"best" は解0 だけ（和 7）
+    A, B, C, D = 0, 1, 2, 3
+    X, Y, Z, W = 0, 1, 2, 3
+    sols = [[((B, (Y,)), 2.0), ((A, (X,)), 5.0)],
+            [((C, (Y,)), 4.0), ((B, (Z,)), 2.0)],
+            [((D, (X,)), 1.5), ((C, (W,)), 3.0)]]
+    assert merge(sols) == [((A, (X,)), 5.0), ((B, (Y,)), 2.0), ((C, (W,)), 3.0)]
+    assert adopt(sols) == 0
+    # 組の取引：品のどれかが使用済みなら採用しない
+    assert merge([[((0, (0, 1)), 3.0)], [((1, (1, 2)), 2.0), ((2, (2,)), 1.0)]]) == \
+        [((0, (0, 1)), 3.0), ((2, (2,)), 1.0)]
+
+
+MERGE = [dict(), dict(n_types=3, bundle_share=0.4, bundle_size=2),
+         dict(n_types=3, bundle_share=0.4, bundle_size=2, bundle_candidates_per_type=2),
+         dict(spec_dims=2, hard_share=0.3, declare_noise=0.2)]
+
+
+@pytest.mark.parametrize("params", MERGE)
+def test_merge_declared_surplus_at_least_best(params):
+    # T=1（バッチ1回）で比べる。T>1 は前のバッチの取引で後のバッチが変わるので、バッチごとに比べる（下）
+    more = 0
+    for seed in range(5):
+        sc = Scenario(n_buyers=30, n_sellers=30, n_solvers=3, solver_view=0.5, **params)
+        m = _declared_total(sc, seed)
+        b = _declared_total(replace(sc, solver_merge="best"), seed)
+        assert m >= b - 1e-12, seed
+        more += m > b + 1e-12
+    assert more > 0
+
+
+@pytest.mark.parametrize("t", [0, 2])
+def test_merge_at_least_best_per_batch(t):
+    sc = Scenario(n_buyers=40, n_sellers=40, n_periods=4, item_lifetime=2, n_types=3,
+                  bundle_share=0.4, bundle_size=2)
+    for seed in range(4):
+        w = make_world(sc, seed)
+        buyers = (w.arrive <= t) & (t <= w.deadline)
+        sums = {how: sum(s for _, s in solve_greedy(w, t, buyers, w.live(t), 3, 0.5, seed, how))
+                for how in ("merge", "best")}
+        assert sums["merge"] >= sums["best"] - 1e-12
+
+
+def test_merge_more_trades_than_best_at_half_view():
+    def mean_trades(how):
+        sc = Scenario(n_buyers=40, n_sellers=40, n_solvers=3, solver_view=0.5, solver_merge=how)
+        return np.mean([len(engine.intent(make_world(sc, s), sc, s)) for s in range(10)])
+    assert mean_trades("merge") > mean_trades("best")
+
+
+def test_merge_default_and_s0_unchanged():
+    # 既定は "merge"。S=0（中央の厳密解）では solver_merge は使わない
+    assert Scenario().solver_merge == "merge"
+    sc = Scenario(n_buyers=30, n_sellers=30, n_types=3, bundle_share=0.4, n_periods=3)
+    w = make_world(sc, 1)
+    assert engine.intent(w, sc, 1) == engine.intent(w, replace(sc, solver_merge="best"), 1)

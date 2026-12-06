@@ -15,7 +15,7 @@ MECHS = engine.MECHANISMS
 
 def _brute_force_timed(w, within_budget):
     """各買い手が「何も受け取らない」か、品の任意の組み合わせと期 t（買い手のいる期で、品がすべて
-    出品済み）の組を受け取る、のすべての割り当ての中の最大の余剰（期も列挙する）。"""
+    出品済みで期限内）の組を受け取る、のすべての割り当ての中の最大の余剰（期も列挙する）。"""
     budget = w.budget
     options = []
     for i in range(w.n_buyers):
@@ -24,8 +24,8 @@ def _brute_force_timed(w, within_budget):
             if within_budget and w.c[list(items)].sum() > budget[i]:
                 continue
             for t in range(int(w.arrive[i]), int(w.deadline[i]) + 1):
-                if w.listed[list(items)].max() > t:
-                    continue
+                if w.listed[list(items)].max() > t or w.expire[list(items)].min() < t:
+                    continue  # 品が未出品か、期限切れ（§4.1）
                 (g,) = w.gains([(i, items)], [t])
                 if g > 0:
                     opts.append((set(items), g))

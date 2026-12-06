@@ -38,7 +38,8 @@ class World:
     complementarity: float  # γ：組の価値 = k·v·(1+γ) − Σ不満の項
     bundle_candidates: int  # M：宣言の表現力。0 は打ち切りなし、M≥1 は各種類の上位 M 品の直積
     arrive: np.ndarray      # (n_buyers,) 買い手の到着期 a_i ∈ {0..T-1}
-    listed: np.ndarray      # (n_sellers,) 品の出品期 a_j ∈ {0..T-1}。出品から最後の期まで残る
+    listed: np.ndarray      # (n_sellers,) 品の出品期 a_j ∈ {0..T-1}
+    expire: np.ndarray      # (n_sellers,) 品の期限 e_j = min(a_j + L − 1, T − 1)（L が None なら T − 1。§4.1）
     deadline: np.ndarray    # (n_buyers,) 買い手の期限 d_i = min(a_i + P − 1, T − 1)
     decay: float            # δ：期 t の取引の価値の項に δ^(t − a_i) をかける（不満・費用にはかけない）
     n_periods: int          # T
@@ -90,6 +91,10 @@ class World:
         """δ^(t − a_i)：期 t の取引の価値の項にかける係数（§4 軸4）。"""
         return 1.0 if self.decay == 1.0 else float(self.decay ** (t - self.arrive[i]))
 
+    def live(self, t: int) -> np.ndarray:
+        """(n_sellers,) bool：期 t に取引できる品（出品済みで期限内。a_j ≤ t ≤ e_j。§4.1）。"""
+        return (self.listed <= t) & (t <= self.expire)
+
     def earliest_period(self, i: int, items) -> int:
         """買い手 i が品の組を取引できる最も早い期 max(a_i, 品の出品期の最大)。"""
         return int(max(self.arrive[i], self.listed[list(items)].max()))
@@ -124,7 +129,8 @@ class World:
     def values(self, pairs, periods=None) -> list[float]:
         """（買い手、品のタプル）ごとの、買い手が受け取る価値（本当の値、期の減衰込み）。
 
-        periods：各取引の期。None は各取引の最も早い取引可能期（earliest_period）。
+        periods：各取引の期。None は各取引の最も早い取引可能期（earliest_period）。そのとき、
+        最も早い取引可能期が品の期限 e_j を過ぎる組は取引できないので、価値 0 とする（§4.1）。
         """
         return self._per_trade(pairs, periods, with_cost=False)
 
@@ -139,6 +145,9 @@ class World:
         out = []
         for q, (i, items) in enumerate(pairs):
             t = self.earliest_period(i, items) if periods is None else int(periods[q])
+            if periods is None and t > self.expire[list(items)].min():
+                out.append(-float(self.c[list(items)].sum()) if with_cost else 0.0)
+                continue
             f = self.decay_factor(i, t)
             if not self.is_bundle[i] and f == 1.0:
                 (j,) = items
@@ -157,15 +166,17 @@ class World:
     def pair_periods(self, at: int | None = None) -> tuple[np.ndarray, np.ndarray]:
         """(period, valid)：(n_buyers, n_sellers) の、組（i, j）を評価する期と、取引できるか。
 
-        at=None（比較の上限）：最も早い取引可能期 max(a_i, a_j)、それが期限 d_i 以内なら取引できる。
-        at=t（オンラインの期 t）：期 t。買い手が期 t にいて（a_i ≤ t ≤ d_i）品が出品済み（a_j ≤ t）なら。
+        at=None（比較の上限）：最も早い取引可能期 max(a_i, a_j)、それが買い手の期限 d_i と品の期限 e_j
+        以内なら取引できる。
+        at=t（オンラインの期 t）：期 t。買い手が期 t にいて（a_i ≤ t ≤ d_i）品が期 t に取引できる
+        （a_j ≤ t ≤ e_j）なら。
         """
         shape = (self.n_buyers, self.n_sellers)
         if at is None:
             period = np.maximum(self.arrive[:, None], self.listed[None, :])
-            return period, period <= self.deadline[:, None]
+            return period, (period <= self.deadline[:, None]) & (period <= self.expire[None, :])
         present = (self.arrive <= at) & (at <= self.deadline)
-        return np.full(shape, at), present[:, None] & (self.listed <= at)[None, :]
+        return np.full(shape, at), present[:, None] & self.live(at)[None, :]
 
     def bids(self, at: int | None = None, buyers: np.ndarray | None = None,
              items: np.ndarray | None = None) -> list[Bid]:
@@ -178,7 +189,8 @@ class World:
         軸4：at=None は各候補を最も早い取引可能期で評価し、期限を過ぎる候補は除く（比較の上限）。
         at=t は期 t にいる買い手と出品済みの品だけ、期 t の値で（オンライン）。buyers・items（bool）は
         さらに絞る（未成立の買い手、残っている品）。組の上位 M 品は、買い手の到着期 a_i に、その時点で
-        出品済み（listed ≤ a_i）の使える品の中から1回だけ選んで固定する（設計 §4 軸3 の追記）。
+        取引できる（出品済みで期限内。live(a_i)）使える品の中から1回だけ選んで固定する（設計 §4 軸3 の追記）。
+        at=None の組の期は a_i（候補はすべて a_i に取引できる）なので、品の期限は満たされる。
         後から出品された品や、売れた品の代わりは候補に入らない。組は、固定した候補のうち、
         いま取れる品（at や items で絞った後）だけで作れるものを使う。
         """
@@ -197,7 +209,7 @@ class World:
         for i in np.flatnonzero(self.is_bundle):
             top = []
             for tau in np.flatnonzero(self.want[i]):
-                cand = np.flatnonzero((self.item_type == tau) & ok[i] & (self.listed <= self.arrive[i]))
+                cand = np.flatnonzero((self.item_type == tau) & ok[i] & self.live(int(self.arrive[i])))
                 score = -pen[i, cand] - self.c[cand]
                 top.append(cand[np.argsort(-score, kind="stable")[:self.bundle_candidates]])
             for combo in itertools.product(*top):
@@ -285,10 +297,18 @@ def world_from_market(m: Market, scenario: Scenario, seed: int) -> World:
         deadline = np.minimum(arrive + patience - 1, T - 1)
     else:
         deadline = np.zeros(m.n_buyers, dtype=int)
+    # 品の期限（§4.1。乱数は引かない）
+    if sc.item_lifetime is None:
+        expire = np.full(m.n_sellers, T - 1, dtype=int)
+    else:
+        if sc.item_lifetime < 1:
+            raise ValueError(f"軸4の item_lifetime は 1 以上（L={sc.item_lifetime}）")
+        expire = np.minimum(listed + sc.item_lifetime - 1, T - 1)
 
     return World(market=m, v=m.v, b=m.b, t=t, w=w, hard=hard, c=c, s=s,
                  hard_tol=sc.hard_tol, item_type=item_type, want=want, is_bundle=is_bundle,
                  complementarity=sc.complementarity,
                  bundle_candidates=sc.bundle_candidates_per_type,
-                 arrive=arrive, listed=listed, deadline=deadline, decay=float(sc.decay),
+                 arrive=arrive, listed=listed, expire=expire, deadline=deadline,
+                 decay=float(sc.decay),
                  n_periods=T)

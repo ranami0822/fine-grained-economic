@@ -78,12 +78,12 @@ def solve_buyer_item(world: "World", budget: np.ndarray | None = None, at: int |
                      ) -> list[tuple[int, tuple[int, ...]]]:
     """組を列挙しない買い手×品の MILP で、余剰の和が最大の（買い手、品のタプル）の組（§4 軸3・軸4）。
 
-    期の窓：買い手 i は期 lo_i..hi_i、品 j は期 from_j から取引できる。at=None（比較の上限）は
-    lo_i = a_i、hi_i = d_i、from_j = a_j。at=t（オンラインのバッチ）は期 t だけ（期 t にいる買い手と
-    出品済みの品）。buyers・items（bool）はさらに絞る（未成立の買い手、残っている品）。
-    変数：単品の買い手は x_ij を最も早い取引可能期 t* = max(lo_i, from_j) ≤ hi_i の値で1つ
+    期の窓：買い手 i は期 lo_i..hi_i、品 j は期 from_j..e_j（e_j は品の期限。§4.1）に取引できる。
+    at=None（比較の上限）は lo_i = a_i、hi_i = d_i、from_j = a_j。at=t（オンラインのバッチ）は期 t だけ
+    （期 t にいる買い手と、期 t に取引できる品）。buyers・items（bool）はさらに絞る（未成立の買い手、残っている品）。
+    変数：単品の買い手は x_ij を最も早い取引可能期 t* = max(lo_i, from_j) ≤ min(hi_i, e_j) の値で1つ
     （減衰 δ ≤ 1 なので最も早い期が最良）。組の買い手は y_{i,t}（t ∈ [lo_i, hi_i]）と
-    x_{i,j,t}（使える品で from_j ≤ t のときだけ）。
+    x_{i,j,t}（使える品で from_j ≤ t ≤ e_j のときだけ）。
     制約：組の買い手 i の各期 t・欲しい各種類 τ で Σ_{j∈τ} x_{i,j,t} = y_{i,t}、Σ_t y_{i,t} ≤ 1
     （期が2つ以上あるときだけ行を置く）、単品の買い手は Σ_j x_ij ≤ 1、各品は Σ_{i,t} x ≤ 1。
     budget を渡すと Σ c_j x ≤ budget_i（単品の買い手は c_j > budget_i の変数を作らないことで表す）。
@@ -93,13 +93,14 @@ def solve_buyer_item(world: "World", budget: np.ndarray | None = None, at: int |
     """
     n_s = world.n_sellers
     c = world.c
+    item_to = world.expire
     if at is None:
         lo, hi, item_from = world.arrive, world.deadline, world.listed
     else:
         present = (world.arrive <= at) & (at <= world.deadline)
         lo = np.full(world.n_buyers, at)
         hi = np.where(present, at, at - 1)
-        item_from = np.where(world.listed <= at, at, world.n_periods)
+        item_from = np.where(world.live(at), at, world.n_periods)
     if buyers is not None:
         hi = np.where(buyers, hi, lo - 1)
     if items is not None:
@@ -111,7 +112,7 @@ def solve_buyer_item(world: "World", budget: np.ndarray | None = None, at: int |
 
     var_buyer, var_item, obj = [], [], []       # x の変数（y は後ろに置く）
     single = ~world.is_bundle
-    use = single[:, None] & (tstar <= hi[:, None]) & (g > 0)
+    use = single[:, None] & (tstar <= hi[:, None]) & (tstar <= item_to[None, :]) & (g > 0)
     if budget is not None:
         use &= c[None, :] <= budget[:, None]
     si, sj = np.nonzero(use)
@@ -122,7 +123,7 @@ def solve_buyer_item(world: "World", budget: np.ndarray | None = None, at: int |
     pi, pj = np.nonzero(wanted[bundle])
     pi = bundle[pi]
     start = np.maximum(lo[pi], item_from[pj])     # 組の品 j を取れる最初の期
-    count = np.maximum(hi[pi] - start + 1, 0)
+    count = np.maximum(np.minimum(hi[pi], item_to[pj]) - start + 1, 0)
     rep = np.repeat(np.arange(len(pi)), count)
     offset = np.arange(len(rep)) - np.repeat(np.cumsum(count) - count, count)
     bi, bj, bt = pi[rep], pj[rep], start[rep] + offset  # x_{i,j,t}：(i, j) の順、その中で期の順
@@ -332,9 +333,34 @@ def adopt(solutions) -> int:
     return int(np.argmax(totals))
 
 
+def merge(solutions) -> list[tuple[tuple[int, tuple[int, ...]], float]]:
+    """解の組み合わせ "merge"（設計 §4.1）：解を宣言上の余剰の和の降順（同点は番号の小さい solver）に、
+    各解の中の取引を宣言上の余剰の降順（同点は解の中の順）に見て、買い手も品もまだ使われていなければ採用する。
+    返り値は採用した順。"""
+    totals = [sum(s for _, s in sol) for sol in solutions]
+    used_buyers: set[int] = set()
+    used_items: set[int] = set()
+    out = []
+    for k in sorted(range(len(solutions)), key=lambda k: -totals[k]):
+        for (i, items), s in sorted(solutions[k], key=lambda tr: -tr[1]):
+            if i in used_buyers or used_items.intersection(items):
+                continue
+            used_buyers.add(i)
+            used_items.update(items)
+            out.append(((i, items), s))
+    return out
+
+
 def solve_greedy(world: "World", t: int, buyers: np.ndarray, items: np.ndarray,
-                 n_solvers: int, view: float, seed: int
+                 n_solvers: int, view: float, seed: int, how: str = "merge"
                  ) -> list[tuple[tuple[int, tuple[int, ...]], float]]:
-    """S 個の貪欲 solver の競争で採用された解（買い手の昇順）。設計 §4 軸7。"""
+    """S 個の貪欲 solver の競争で採用された取引（買い手の昇順）。設計 §4 軸7・§4.1。
+
+    how="merge"：解を組み合わせる（merge）。"best"：宣言上の余剰の和が最大の解だけ（adopt）。
+    """
     sols = greedy_solutions(world, t, buyers, items, n_solvers, view, seed)
-    return sorted(sols[adopt(sols)])
+    if how == "merge":
+        return sorted(merge(sols))
+    if how == "best":
+        return sorted(sols[adopt(sols)])
+    raise ValueError(f"軸7の solver_merge は \"merge\" か \"best\"（{how!r}）")

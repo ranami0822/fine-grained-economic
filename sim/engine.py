@@ -11,7 +11,9 @@ intent はインテント型：宣言（declare）を通した値で、中央の
 軸5・6（宣言）：intent だけが declare() の宣言後の世界で候補・余剰・価格を計算し、明かす次元が
 0 の買い手（軸6）を除く。他の仕組みは宣言しないので影響を受けない。
 軸7（solver）：n_solvers ≥ 1 なら、intent の各バッチの勝者決定を、S 個の貪欲 solver の競争
-（solve.solve_greedy。宣言上の余剰の和が最大の解を採用）に置き換える。価格の規則は同じ。
+（solve.solve_greedy。solver_merge="merge" は解を組み合わせ、"best" は宣言上の余剰の和が最大の解を
+採用。§4.1）に置き換える。価格の規則は同じ。
+§4.1 品の期限：どの仕組みも、各期に残っている品は出品済みで期限内（World.live）で売れていない品。
 設計：sim-design.md §2・§4・§5。
 """
 from __future__ import annotations
@@ -49,7 +51,7 @@ def _online(world: World, order: np.ndarray, buy) -> list[Trade]:
     for t in range(world.n_periods):
         present = (world.arrive[order] <= t) & (t <= world.deadline[order]) & ~done[order]
         for i in order[present]:
-            got = buy(int(i), t, ~taken & (world.listed <= t))
+            got = buy(int(i), t, ~taken & world.live(t))
             if got is None:
                 continue
             taken[list(got[0])] = True
@@ -224,8 +226,10 @@ def solver_cost(scenario: Scenario) -> float:
     参入は仕組み全体で1回と解釈し、バッチ（軸4）の数によらない。
     """
     S, view, cost = scenario.n_solvers, scenario.solver_view, scenario.solver_entry_cost
-    if S < 0 or int(S) != S or not 0.0 < view <= 1.0 or cost < 0:
-        raise ValueError(f"軸7のパラメータが範囲外（S={S}, view={view}, entry_cost={cost}）")
+    if S < 0 or int(S) != S or not 0.0 < view <= 1.0 or cost < 0 \
+            or scenario.solver_merge not in ("merge", "best"):
+        raise ValueError(f"軸7のパラメータが範囲外（S={S}, view={view}, entry_cost={cost}, "
+                         f"solver_merge={scenario.solver_merge!r}）")
     return float(S * cost)
 
 
@@ -248,8 +252,8 @@ def intent(world: World, scenario: Scenario, seed: int) -> list[Trade]:
             # 軸7：S 個の貪欲 solver の競争（乱数列 [seed, 7, k, t]）。バッチにいる参加者と残っている品
             present = (world.arrive <= t) & (t <= world.deadline)
             won = solve_greedy(declared, t, ~done & participates & present,
-                               ~taken & (world.listed <= t), scenario.n_solvers,
-                               scenario.solver_view, seed)
+                               ~taken & world.live(t), scenario.n_solvers,
+                               scenario.solver_view, seed, scenario.solver_merge)
         elif declared.is_bundle.any() and declared.bundle_candidates == 0:
             # 宣言の表現力 M=0（打ち切りなし）：買い手×品の MILP を期 t の宣言の値で解く。
             # 費用の和 ≤ 予算は MILP の予算の制約で表す（§4 軸3）

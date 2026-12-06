@@ -39,6 +39,7 @@ class Scenario:
     patience: int | None = None  # None は n_periods（最後まで待てる）
     decay: float = 1.0
     batch_interval: int = 1
+    item_lifetime: int | None = None  # 品の期限 L（§4.1）。None は最後の期まで残る
     # 軸5 表明の誤差と手間
     declare_noise: float = 0.0
     declare_levels: int = 0
@@ -50,6 +51,7 @@ class Scenario:
     n_solvers: int = 0
     solver_view: float = 1.0
     solver_entry_cost: float = 0.0
+    solver_merge: str = "merge"  # 解の組み合わせ（§4.1）："merge" または "best"（前の動き）
 
 
 # 軸の名前 → その軸のパラメータ。順番は設計書の軸1〜7。
@@ -58,10 +60,10 @@ AXES: dict[str, tuple[str, ...]] = {
     "spec_dims": ("spec_dims", "hard_share", "hard_tol"),
     "bundle": ("n_types", "bundle_share", "bundle_size", "complementarity",
                "bundle_candidates_per_type"),
-    "timing": ("n_periods", "patience", "decay", "batch_interval"),
+    "timing": ("n_periods", "patience", "decay", "batch_interval", "item_lifetime"),
     "declare": ("declare_noise", "declare_levels", "declare_cost"),
     "privacy": ("privacy_cost_mean", "privacy_threshold"),
-    "solvers": ("n_solvers", "solver_view", "solver_entry_cost"),
+    "solvers": ("n_solvers", "solver_view", "solver_entry_cost", "solver_merge"),
 }
 
 # 実装済みの軸。ここに無い軸が切でない Scenario は NotImplementedError にする。
