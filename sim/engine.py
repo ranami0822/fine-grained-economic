@@ -300,7 +300,7 @@ def negotiate(world: World, scenario: Scenario, seed: int) -> list[Trade]:
        （買い手×品。期・回ごとに1回だけ引く）で、欲しい各種類から残っている品のうち u[i, j] が小さい
        nego_search 品（同点は品の番号順）だけを見て、宣言上の余剰が最良の選択肢（_Options.best）を提案する。
     2. 価格：intent と同じ規則（"share"：min(Σc + intent_share·余剰, 予算)、"posted"：定価の和）。
-       売り手が比べる品あたりの価格は、提案の価格を品の費用の比で分けたもの。
+       売り手が比べる品あたりの価格は、提案の価格を品の費用の比で分けたもの（費用の和が 0 なら等分）。
     3. 各品の売り手は、品あたりの価格が最も高い提案を仮に受ける（同点は買い手の番号の小さい方）。
     4. すべての品に受けられた提案だけが成立する。成立しなかった組が仮に受けられていた品は、次の回に残る。
     宣言（軸5・6）は intent と同じ。軸7のパラメータは使わない。
@@ -352,7 +352,9 @@ def negotiate(world: World, scenario: Scenario, seed: int) -> list[Trade]:
                     price = float(sum(prices[j] for j in items))
                 props[i] = (items, price)
                 for j in items:
-                    per_item = price if len(items) == 1 else price * float(c[j]) / cost
+                    # 費用の和が 0 の組（生成した世界では起きない。手で作った世界の用心）は等分
+                    per_item = price if len(items) == 1 else (
+                        price * float(c[j]) / cost if cost > 0 else price / len(items))
                     if j not in best_of or per_item > best_of[j][0]:  # 買い手の昇順なので同点は先の買い手
                         best_of[j] = (per_item, i)
             for i, (items, price) in props.items():

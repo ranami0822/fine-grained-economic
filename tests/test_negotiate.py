@@ -182,3 +182,54 @@ def test_bad_params_raise(name, bad):
 
 def test_defaults():
     assert (Scenario().nego_search, Scenario().nego_rounds) == (5, 3)
+
+
+# --- レビューの指摘で足した：同点・費用の比での分け方・見る品の選び方・費用 0 の組 ---
+
+def test_tie_goes_to_smaller_buyer_index():
+    sc = Scenario(n_buyers=2, n_sellers=1)
+    # 2人とも余剰 2、価格 1 + 0.5·2 = 2.0 で同点。番号の小さい買い手0 が受けられる
+    w = _flat(make_world(sc, 0), v=[3.0, 3.0], b=[10.0, 10.0], c=[1.0])
+    assert engine.negotiate(w, replace(sc, nego_rounds=1), 0) == [engine.Trade(0, (0,), 2.0, 0)]
+
+
+def _split_world():
+    sc = Scenario(n_buyers=2, n_sellers=2, n_types=2, bundle_share=0.5, bundle_size=2, nego_rounds=1)
+    w = _flat(make_world(sc, 0), v=[4.0, 6.0], b=[100.0, 100.0], c=[1.0, 3.0])
+    want = np.array([[True, True], [True, False]])
+    w = replace(w, item_type=np.array([0, 1]), want=want, is_bundle=np.array([True, False]))
+    return sc, w
+
+
+def test_bundle_price_is_split_by_cost():
+    sc, w = _split_world()
+    pen, ok = w.penalty_matrix(), w.feasible_matrix()
+    value = w._bundle_value(0, (0, 1), pen, ok, 1.0)
+    price0 = 4.0 + 0.5 * (value - 4.0)  # 組の価格 = 費用の和 4 + 0.5·余剰
+    # 費用の比で分けると品0 には price0·1/4、等分なら price0/2。買い手1 の品0 への価格は 1 + 0.5·5 = 3.5。
+    # この世界では 3.5 が両者の間に入るので、比で分けると買い手1 が品0 を取り、組は不成立（1回だけ）。
+    assert price0 / 4 < 3.5 < price0 / 2, (value, price0)
+    assert engine.negotiate(w, sc, 0) == [engine.Trade(1, (0,), 3.5, 0)]
+
+
+def test_sample_is_smallest_u_of_stream_8():
+    n = 10
+    sc = Scenario(n_buyers=1, n_sellers=n, nego_search=1, nego_rounds=1)
+    seed = 3
+    # 品はどれも余剰が正（v=5、c=1）で同じ。見る1品がそのまま取引になる
+    w = _flat(make_world(sc, seed), v=[5.0], b=[10.0], c=[1.0] * n)
+    w = replace(w, listed=np.zeros(n, dtype=int))
+    u = np.random.default_rng([seed, 8, 0, 0]).random((1, n))
+    j = int(np.argmin(u[0]))
+    # 番号順（品0）・u が最大の品・乱数列 7 の最小とは違う品になる seed を選んでいる
+    u7 = np.random.default_rng([seed, 7, 0, 0]).random((1, n))
+    assert j != 0 and j != int(np.argmax(u[0])) and j != int(np.argmin(u7[0]))
+    trades = engine.negotiate(w, sc, seed)
+    assert [tr.items for tr in trades] == [(j,)]
+
+
+def test_zero_cost_bundle_does_not_raise():
+    sc, w = _split_world()
+    w = replace(w, c=np.array([0.0, 0.0]))
+    trades = engine.negotiate(w, sc, 0)
+    assert all(tr.price >= 0 for tr in trades)
