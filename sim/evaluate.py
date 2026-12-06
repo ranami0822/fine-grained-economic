@@ -3,6 +3,7 @@
 すべての軸が切のとき、既存の指標は sim.metrics.evaluate と同じ値になる。
 今は費用の内訳（宣言・プライバシー・solver）は 0、participation_rate は 1。
 取引の品は items の全品を使う（組の買い手は組全体で価値を持つ。§4 軸3）。
+取引の価値は Trade.period の期で減衰させる（§4 軸4）。
 """
 from __future__ import annotations
 
@@ -22,6 +23,8 @@ def optimum(world: World, within_budget: bool = False) -> list[tuple[int, tuple[
     組の買い手がいれば、組を列挙しない買い手×品の MILP（solve_buyer_item）で厳密に解く。
     宣言の表現力 M（bundle_candidates_per_type）には依らない（§4 軸3、改訂 2026-12-06）。
     組が無ければ既存と同じ候補の LSA。
+    軸4：各候補を最も早い取引可能期で評価する（単品は候補の期、組は期で添字付けした MILP）。
+    返り値の取引の期は world.earliest_period で、余剰は world.gains(返り値) で得られる。
     """
     if world.is_bundle.any():
         return solve_buyer_item(world, world.budget if within_budget else None)
@@ -45,12 +48,13 @@ def evaluate(world: World, scenario: Scenario, trades: list[Trade]) -> dict[str,
     eff_surplus_budget = float(sum(world.gains(optimum(world, within_budget=True))))
     traded = {tr.buyer for tr in trades}
     pairs = [(tr.buyer, tr.items) for tr in trades]
+    periods = [tr.period for tr in trades]
 
-    gross = float(sum(world.gains(pairs)))  # 損な取引は負になる
+    gross = float(sum(world.gains(pairs, periods)))  # 損な取引は負になる。期の減衰込み（§4 軸4）
     declare_cost = privacy_cost = solver_cost = 0.0
     surplus = gross - (declare_cost + privacy_cost + solver_cost)
     buyer_util = np.zeros(world.n_buyers)
-    for tr, value in zip(trades, world.values(pairs)):
+    for tr, value in zip(trades, world.values(pairs, periods)):
         buyer_util[tr.buyer] = value - tr.price
 
     unmet = (len(eff_buyers - traded) / len(eff_buyers)) if eff_buyers else 0.0

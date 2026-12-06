@@ -68,27 +68,45 @@ def solve_milp(bids: Sequence[Bid], n_buyers: int, n_items: int) -> list[int]:
     return sorted(chosen, key=lambda k: bids[k].buyer)
 
 
-def solve_buyer_item(world: "World", budget: np.ndarray | None = None
+def solve_buyer_item(world: "World", budget: np.ndarray | None = None, at: int | None = None,
+                     buyers: np.ndarray | None = None, items: np.ndarray | None = None
                      ) -> list[tuple[int, tuple[int, ...]]]:
-    """組を列挙しない買い手×品の MILP で、余剰の和が最大の（買い手、品のタプル）の組（§4 軸3）。
+    """組を列挙しない買い手×品の MILP で、余剰の和が最大の（買い手、品のタプル）の組（§4 軸3・軸4）。
 
-    変数：x_ij（買い手 i が品 j を取る。使える組だけ作る）、y_i（組の買い手 i の組が成立）。
-    制約：組の買い手 i の欲しい各種類 τ で Σ_{j∈τ} x_ij = y_i、単品の買い手は Σ_j x_ij ≤ 1、
-    各品は Σ_i x_ij ≤ 1。budget を渡すと Σ_j c_j x_ij ≤ budget_i（単品の買い手は c_j > budget_i の
-    変数を作らないことで表す）。
-    目的：Σ 単品の余剰 x_ij + Σ_組の買い手 [ y_i·k·v_i·(1+γ) − Σ_j (不満_ij + c_j) x_ij ]
-    （World の組の価値の定義 k·v·(1+γ) − Σ不満 から費用の和を引いたもの）。
+    期の窓：買い手 i は期 lo_i..hi_i、品 j は期 from_j から取引できる。at=None（比較の上限）は
+    lo_i = a_i、hi_i = d_i、from_j = a_j。at=t（オンラインのバッチ）は期 t だけ（期 t にいる買い手と
+    出品済みの品）。buyers・items（bool）はさらに絞る（未成立の買い手、残っている品）。
+    変数：単品の買い手は x_ij を最も早い取引可能期 t* = max(lo_i, from_j) ≤ hi_i の値で1つ
+    （減衰 δ ≤ 1 なので最も早い期が最良）。組の買い手は y_{i,t}（t ∈ [lo_i, hi_i]）と
+    x_{i,j,t}（使える品で from_j ≤ t のときだけ）。
+    制約：組の買い手 i の各期 t・欲しい各種類 τ で Σ_{j∈τ} x_{i,j,t} = y_{i,t}、Σ_t y_{i,t} ≤ 1
+    （期が2つ以上あるときだけ行を置く）、単品の買い手は Σ_j x_ij ≤ 1、各品は Σ_{i,t} x ≤ 1。
+    budget を渡すと Σ c_j x ≤ budget_i（単品の買い手は c_j > budget_i の変数を作らないことで表す）。
+    目的：Σ 単品の余剰(t*) x_ij + Σ_組 [ y_{i,t}·k·v_i·(1+γ)·δ^(t−a_i) − Σ_j (不満_ij + c_j) x_{i,j,t} ]。
     値は world の値（インテント型では宣言の値）。返り値は買い手の昇順、品は種類の昇順。
+    T=1 では今までの（期の添字の無い）MILP と同じ変数・同じ制約になる。
     """
     n_s = world.n_sellers
     c = world.c
-    g = world.gain_matrix()
+    if at is None:
+        lo, hi, item_from = world.arrive, world.deadline, world.listed
+    else:
+        present = (world.arrive <= at) & (at <= world.deadline)
+        lo = np.full(world.n_buyers, at)
+        hi = np.where(present, at, at - 1)
+        item_from = np.where(world.listed <= at, at, world.n_periods)
+    if buyers is not None:
+        hi = np.where(buyers, hi, lo - 1)
+    if items is not None:
+        item_from = np.where(items, item_from, world.n_periods)
+    tstar = np.maximum(lo[:, None], item_from[None, :])
+    g = world.gain_matrix() if world.decay == 1.0 else world.gain_matrix(tstar)
     pen, ok = world.penalty_matrix(), world.feasible_matrix()
     wanted = world.want[:, world.item_type] & ok  # 種類が欲しいもので、必須条件を満たす品
 
-    var_buyer, var_item, obj = [], [], []       # x_ij の変数（y_i は後ろに置く）
+    var_buyer, var_item, obj = [], [], []       # x の変数（y は後ろに置く）
     single = ~world.is_bundle
-    use = single[:, None] & (g > 0)
+    use = single[:, None] & (tstar <= hi[:, None]) & (g > 0)
     if budget is not None:
         use &= c[None, :] <= budget[:, None]
     si, sj = np.nonzero(use)
@@ -96,27 +114,36 @@ def solve_buyer_item(world: "World", budget: np.ndarray | None = None
     var_item.extend(sj.tolist())
     obj.extend(g[si, sj].tolist())
     bundle = np.flatnonzero(world.is_bundle)
-    bi, bj = np.nonzero(wanted[bundle])
-    bi = bundle[bi]
+    pi, pj = np.nonzero(wanted[bundle])
+    pi = bundle[pi]
+    start = np.maximum(lo[pi], item_from[pj])     # 組の品 j を取れる最初の期
+    count = np.maximum(hi[pi] - start + 1, 0)
+    rep = np.repeat(np.arange(len(pi)), count)
+    offset = np.arange(len(rep)) - np.repeat(np.cumsum(count) - count, count)
+    bi, bj, bt = pi[rep], pj[rep], start[rep] + offset  # x_{i,j,t}：(i, j) の順、その中で期の順
     var_buyer.extend(bi.tolist())
     var_item.extend(bj.tolist())
     obj.extend((-(pen[bi, bj] + c[bj])).tolist())
     n_x = len(var_buyer)
     var_buyer, var_item = np.array(var_buyer, dtype=int), np.array(var_item, dtype=int)
-    y_col = {int(i): n_x + r for r, i in enumerate(bundle)}
     k = world.bundle_size
-    obj.extend((k[bundle] * world.v[bundle] * (1.0 + world.complementarity)).tolist())
-    n_var = n_x + len(bundle)
+    y_col: dict[tuple[int, int], int] = {}      # (買い手, 期) → y の列
+    for i in bundle:
+        base = k[i] * world.v[i] * (1.0 + world.complementarity)
+        for t in range(int(lo[i]), int(hi[i]) + 1):
+            y_col[(int(i), t)] = n_x + len(y_col)
+            obj.append(base * world.decay_factor(int(i), t))
+    n_var = n_x + len(y_col)
     if n_var == 0:
         return []
 
-    rows, cols, vals, lo, hi = [], [], [], [], []
-    # 各品は高々1回
+    rows, cols, vals, lo_c, hi_c = [], [], [], [], []
+    # 各品は高々1回（すべての期を通して）
     rows.extend(var_item.tolist())
     cols.extend(range(n_x))
     vals.extend([1.0] * n_x)
-    lo.extend([-np.inf] * n_s)
-    hi.extend([1.0] * n_s)
+    lo_c.extend([-np.inf] * n_s)
+    hi_c.extend([1.0] * n_s)
     r = n_s
     # 単品の買い手は高々1品
     n_single_x = len(si)
@@ -124,31 +151,43 @@ def solve_buyer_item(world: "World", budget: np.ndarray | None = None
     rows.extend(single_row[int(i)] for i in si)
     cols.extend(range(n_single_x))
     vals.extend([1.0] * n_single_x)
-    lo.extend([-np.inf] * len(single_row))
-    hi.extend([1.0] * len(single_row))
+    lo_c.extend([-np.inf] * len(single_row))
+    hi_c.extend([1.0] * len(single_row))
     r += len(single_row)
-    # 組の買い手：欲しい各種類で Σ x = y（その種類に使える品が無ければ y = 0 になる）
+    # 組の買い手：各期・欲しい各種類で Σ x = y（その期にその種類の使える品が無ければ y = 0）、
+    # 成立は全期を通して高々1回
     col_of = np.arange(n_single_x, n_x)
     for i in bundle:
-        mine = col_of[bi == i]
-        for tau in np.flatnonzero(world.want[i]):
-            sel = mine[world.item_type[var_item[mine]] == tau]
-            rows.extend([r] * (len(sel) + 1))
-            cols.extend(sel.tolist() + [y_col[int(i)]])
-            vals.extend([1.0] * len(sel) + [-1.0])
-            lo.append(0.0)
-            hi.append(0.0)
+        sel_i = bi == i
+        mine, mine_t = col_of[sel_i], bt[sel_i]
+        ys = [col for (b_, t), col in y_col.items() if b_ == i]
+        for t in range(int(lo[i]), int(hi[i]) + 1):
+            at_t = mine[mine_t == t]
+            for tau in np.flatnonzero(world.want[i]):
+                sel = at_t[world.item_type[var_item[at_t]] == tau]
+                rows.extend([r] * (len(sel) + 1))
+                cols.extend(sel.tolist() + [y_col[(int(i), t)]])
+                vals.extend([1.0] * len(sel) + [-1.0])
+                lo_c.append(0.0)
+                hi_c.append(0.0)
+                r += 1
+        if len(ys) > 1:
+            rows.extend([r] * len(ys))
+            cols.extend(ys)
+            vals.extend([1.0] * len(ys))
+            lo_c.append(-np.inf)
+            hi_c.append(1.0)
             r += 1
         if budget is not None:
             rows.extend([r] * len(mine))
             cols.extend(mine.tolist())
             vals.extend(c[var_item[mine]].tolist())
-            lo.append(-np.inf)
-            hi.append(float(budget[i]))
+            lo_c.append(-np.inf)
+            hi_c.append(float(budget[i]))
             r += 1
 
     a = csr_matrix((vals, (rows, cols)), shape=(r, n_var))
-    res = milp(c=-np.array(obj), constraints=LinearConstraint(a, lo, hi),
+    res = milp(c=-np.array(obj), constraints=LinearConstraint(a, lo_c, hi_c),
                integrality=np.ones(n_var), bounds=Bounds(0.0, 1.0),
                options={"mip_rel_gap": 0.0})
     if res.status != 0:

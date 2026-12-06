@@ -190,8 +190,7 @@ def test_axis_listing():
     assert Scenario().patience is None
 
 
-UNIMPLEMENTED = [("timing", dict(n_periods=3)),
-                 ("timing", dict(patience=1)), ("declare", dict(declare_noise=0.1)),
+UNIMPLEMENTED = [("declare", dict(declare_noise=0.1)),
                  ("privacy", dict(privacy_cost_mean=0.2)), ("solvers", dict(n_solvers=2))]
 
 
