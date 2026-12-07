@@ -106,20 +106,20 @@ def e1_tables(rows, prefix="E1") -> list[str]:
                 adv_b = np.array([r["buyer_liar"] - r["buyer_honest"] for r in rs])
                 v = verdict(adv_s, adv_b)
                 eff_count[p] += v == "◎"
-                side["s"][p] += ci(adv_s)[2] <= 0
-                side["b"][p] += ci(adv_b)[2] <= 0
+                side["s"][p] += (ci(adv_s)[2] <= 0) and v != "◎"
+                side["b"][p] += (ci(adv_b)[2] <= 0) and v != "◎"
                 vol = np.mean([r["units"] for r in rs]) / np.mean(base_units[c])
                 cells.append(f"{v} {np.nanmean(adv_s):+.1f}/{np.nanmean(adv_b):+.1f}（{vol:.2f}）")
             md.append(f"| {combo_name(dict(zip(DEF_KEYS, c)))} | " + " | ".join(cells) + " |")
         md.append("| **◎の数（32通り中）** | " + " | ".join(str(eff_count[p]) for p in phis) + " |")
-        md.append("| 売り手側だけ「効く」の数 | " + " | ".join(str(side["s"][p]) for p in phis) + " |")
-        md.append("| 買い手側だけ「効く」の数 | " + " | ".join(str(side["b"][p]) for p in phis) + " |")
+        md.append("| 売り手側だけ「効く」の数（買い手側は効かない） | " + " | ".join(str(side["s"][p]) for p in phis) + " |")
+        md.append("| 買い手側だけ「効く」の数（売り手側は効かない） | " + " | ".join(str(side["b"][p]) for p in phis) + " |")
     return md
 
 
 def e2_tables(rows) -> list[str]:
     md = ["\n### E2：偽アカウント（水増し）。嘘つき売り手の最良応答の n_fake（φ=0.2、嘘つき売り手はすべて逃げ型）",
-          "各行は、その設定で嘘つき売り手の平均利得を最大にする n_fake。「n_fake=0 との差」が正なら、偽アカウントを作る方が得。",
+          "各行は、その設定で嘘つき売り手の平均利得を最大にする n_fake。選択は偶数の seed、「n_fake=0 との差」の区間は奇数の seed で出す（同じデータで選んで検定する偏りを避けるため）。表の利得は全 seed の平均。差が正なら、偽アカウントを作る方が得。",
           "", "| 基本の対策 | ステーク | κ | 手数料 | 最良の n_fake | 利得（最良） | 利得（n_fake=0） | 差の95%CI | 優位 adv_s（最良） |", "|---|---|---|---|---|---|---|---|---|"]
     g = group(rows, ("pp", "cap", "escrow", "stake", "kappa", "fee_w"))
     for k in sorted(g, key=lambda k: (-int(k[0]) - int(k[1]) - int(k[2]), k[3], k[4], k[5])):
@@ -127,11 +127,13 @@ def e2_tables(rows) -> list[str]:
         by_nf = defaultdict(list)
         for r in rs:
             by_nf[r["n_fake"]].append(r)
-        means = {nf: np.nanmean([r["seller_liar"] for r in v]) for nf, v in by_nf.items()}
+        # 選択バイアスを避ける：最良の n_fake は偶数の seed で選び、n_fake=0 との差の区間は奇数の seed で出す
+        means = {nf: np.nanmean([r["seller_liar"] for r in v if r["seed"] % 2 == 0]) for nf, v in by_nf.items()}
         best = max(means, key=means.get)
-        seeds = {r["seed"]: r for r in by_nf[best]}
-        diff = np.array([seeds[r["seed"]]["seller_liar"] - r["seller_liar"] for r in by_nf[0]])
+        seeds = {r["seed"]: r for r in by_nf[best] if r["seed"] % 2 == 1}
+        diff = np.array([seeds[r["seed"]]["seller_liar"] - r["seller_liar"] for r in by_nf[0] if r["seed"] % 2 == 1])
         m, lo, hi = ci(diff)
+        means = {nf: np.nanmean([r["seller_liar"] for r in v]) for nf, v in by_nf.items()}   # 表示は全 seed の平均
         adv = np.array([r["seller_liar"] - r["seller_honest"] for r in by_nf[best]])
         base = f"PP={'有' if k[0] else '無'}・上限={'有' if k[1] else '無'}・エスクロー={'有' if k[2] else '無'}"
         md.append(f"| {base} | {k[3]:g} | {'∞' if not math.isfinite(k[4]) else format(k[4], 'g')} | {k[5]:g} | {int(best)} | {means[best]:.1f} | {means[0]:.1f} | [{lo:+.1f}, {hi:+.1f}] | {np.nanmean(adv):+.1f} |")

@@ -196,7 +196,8 @@ def run(cfg: Config, seed: int) -> dict[str, float]:
                 if cfg.escrow:
                     seller_get, buyer_pay = 0.0, 0.0
                 if cfg.stake > 0:
-                    slashed = comp = min(a.S, pay)   # 補償分だけ預け金が減る
+                    # 補償は「エスクローで戻らなかった損」まで（二重払いの防止）。補償分だけ預け金が減る。
+                    slashed = comp = min(a.S, 0.0 if cfg.escrow else pay)
                     a.S -= slashed
                 a.upheld += 1
                 if a.upheld >= cfg.ban_after:
@@ -223,7 +224,7 @@ def run(cfg: Config, seed: int) -> dict[str, float]:
                 stats["n_claims_false"] += 1
                 if upheld:
                     stats["n_claims_false_upheld"] += 1
-                    stats["hs_false_loss"] += cfg.c * x + slashed
+                    stats["hs_false_loss"] += (pay - seller_get) + slashed   # 申立てが無かった場合との差
             if upheld and stype[j] == HONEST and a.banned:
                 stats["n_hs_banned"] += 1
             wt = bw[i] if cfg.pp else 1.0

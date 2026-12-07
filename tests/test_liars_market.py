@@ -44,14 +44,18 @@ def test_no_liars_means_no_fraud_and_no_claims():
 
 def test_without_defenses_naive_liars_out_earn_honest_sellers():
     adv = [run(Config(phi=0.2, naive_share=1.0), s) for s in range(6)]
-    assert np.mean([r["seller_liar"] - r["seller_honest"] for r in adv]) > 0 or \
-        np.mean([r["buyer_liar"] - r["buyer_honest"] for r in adv]) > 0
+    # 素朴型だけ・φ=0.2 では嘘つき売り手は損（P1 の予想は外れた）。ここでは買い手側の優位が正であることを固定する。
+    assert np.mean([r["buyer_liar"] - r["buyer_honest"] for r in adv]) > 0
     assert sum(r["n_fraud"] for r in adv) > 0
 
 
 def test_personhood_extreme_creates_no_new_accounts_and_no_fakes():
     r = run(small(phi=0.3, kappa=math.inf, n_fake=8, pp=True), 1)
     assert r["n_accts"] == 20
+    # κ=∞ では偽アカウントを作れない：n_fake=0 の同じ実行と完全に同じ結果になる
+    r0 = run(small(phi=0.3, kappa=math.inf, n_fake=0, pp=True), 1)
+    assert r["seller_liar"] == pytest.approx(r0["seller_liar"]) and math.isfinite(r["seller_liar"])
+    assert abs(r["residual"]) < 1e-6
 
 
 def test_escrow_without_pp_refunds_every_honest_buyer_fraud():
@@ -72,6 +76,24 @@ def test_stake_without_verification_lets_liar_buyers_take_compensation():
     rs = [run(small(phi=0.3, stake=3.0), s) for s in range(4)]
     assert sum(r["n_claims_false_upheld"] for r in rs) == sum(r["n_claims_false"] for r in rs) > 0
     assert sum(r["hs_false_loss"] for r in rs) > 0
+    # 補償が実際に払われている：嘘つき買い手の利得が、ステーク無しの同じ実行より大きい
+    rs0 = [run(small(phi=0.3), s) for s in range(4)]
+    assert np.mean([r["buyer_liar"] for r in rs]) > np.mean([r["buyer_liar"] for r in rs0])
+
+
+def test_escrow_and_stake_do_not_pay_the_buyer_twice():
+    # エスクローで戻った分は、ステークでは補償しない。被害にあった正直な買い手の損は負にならない。
+    for s in range(4):
+        r = run(small(phi=0.2, naive_share=1.0, escrow=True, stake=3.0), s)
+        assert r["n_fraud"] > 0 and r["hb_fraud_loss"] >= -1e-9
+
+
+def test_false_loss_is_measured_against_an_unclaimed_trade():
+    # ステークだけ（エスクロー無し）：売り手が失うのは預け金（補償分）だけ。代金は手元に残る。
+    r = run(small(phi=0.3, stake=3.0, buyer_lies=True), 0)
+    assert r["hs_false_loss"] >= 0
+    r_no_stake = run(small(phi=0.3, buyer_lies=True), 0)
+    assert r_no_stake["hs_false_loss"] == pytest.approx(0.0)
 
 
 def test_cap_limits_volume_of_big_orders():
@@ -90,7 +112,7 @@ def test_experiment_rows_record_every_config_field():
 
 REGRESSION = [
     (dict(phi=0.2), dict(seller_liar=114.17500000000024, seller_honest=65.17500000000001, buyer_liar=27.229166666666668, buyer_honest=18.71875, units=6055.0, n_accts=424)),
-    (dict(phi=0.3, stake=3.0, kappa=3.0, pp=True, escrow=True, cap=True), dict(seller_liar=38.13333333333343, seller_honest=0.175000000000002, buyer_liar=16.305555555555557, buyer_honest=7.648809523809524, units=2030.0, n_accts=85)),
+    (dict(phi=0.3, stake=3.0, kappa=3.0, pp=True, escrow=True, cap=True), dict(seller_liar=55.85000000000019, seller_honest=3.750000000000001, buyer_liar=17.88888888888889, buyer_honest=7.369047619047619, units=2488.0, n_accts=107)),
     (dict(phi=0.2, pp=True, n_fake=4, fee_w=0.05, cap=True, naive_share=0.0), dict(seller_liar=236.5499999999971, seller_honest=33.28124999999997, buyer_liar=23.854166666666668, buyer_honest=2.84375, units=4581.0, n_accts=208)),
 ]
 
@@ -98,7 +120,7 @@ REGRESSION = [
 @pytest.mark.parametrize("kw,expected", REGRESSION)
 def test_default_behavior_is_unchanged_by_new_switches(kw, expected):
     # seed=5 の値。ゾンビ口座の修正（dead() を買い手の取引水準に合わせた、2026-12-07）の後に取り直した。
-    # 2つ目（全対策オン）は修正の前後で同じ値（そこでは作り直しの規則が効かないため）。
+    # 2つ目（ステーク＋エスクロー）は、二重払いの修正（2026-12-07、レビュー指摘）の後に取り直した。
     r = run(Config(**kw), 5)
     for k, v in expected.items():
         assert r[k] == pytest.approx(v, rel=1e-12)
