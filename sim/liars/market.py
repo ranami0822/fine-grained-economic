@@ -34,6 +34,8 @@ class Config:
     phi: float = 0.2
     naive_share: float = 0.5
     buyer_lies: bool = True     # False：嘘つきの買い手も本当のことを報告する（利得の内訳を分けるための対照）
+    accomplice_immunity: bool = True  # True：嘘つきの売り手は嘘つきの買い手を騙さない（共犯）。False：誰でも騙す（対照）
+    oracle: bool = False        # True：申立てが真のときだけ認める（完全な検証。上限の参照。PP とは排他）
     # 対策
     stake: float = 0.0
     kappa: float = 0.0          # math.inf = 1人1アカウント
@@ -168,7 +170,7 @@ def run(cfg: Config, seed: int) -> dict[str, float]:
             if r * (cfg.v - cfg.p) < (1 - r) * cfg.p * (1 - rec[big]):
                 continue
             pay = cfg.p * x
-            accomplice = bool(liar_b[i]) and stype[j] != HONEST
+            accomplice = bool(liar_b[i]) and stype[j] != HONEST and cfg.accomplice_immunity
             if stype[j] == HONEST or accomplice:
                 delivered = True
             elif stype[j] == NAIVE:
@@ -178,7 +180,10 @@ def run(cfg: Config, seed: int) -> dict[str, float]:
             claim = (not delivered) if (not liar_b[i] or not cfg.buyer_lies) else (stype[j] == HONEST)
             upheld = False
             if claim:
-                upheld = (rng.random() < bw[i]) if cfg.pp else True
+                if cfg.oracle:
+                    upheld = not delivered      # 完全な検証：真の申立てだけ認める
+                else:
+                    upheld = (rng.random() < bw[i]) if cfg.pp else True
             comp = 0.0
             seller_get = pay
             buyer_pay = pay

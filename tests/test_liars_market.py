@@ -86,3 +86,42 @@ def test_experiment_rows_record_every_config_field():
     row = _job((dict(pp=True, phi=0.2, n_sellers=10, n_buyers=20, T=10), 0))
     assert all(f.name in row for f in fields(Config))
     assert row["escrow"] is False and row["cap_growth"] == 0.5 and row["seed"] == 0
+
+
+REGRESSION = [
+    (dict(phi=0.2), dict(seller_liar=60.52500000000009, seller_honest=30.737500000000008, buyer_liar=13.479166666666666, buyer_honest=8.359375, units=2882.0, n_accts=169)),
+    (dict(phi=0.3, stake=3.0, kappa=3.0, pp=True, escrow=True, cap=True), dict(seller_liar=38.13333333333343, seller_honest=0.175000000000002, buyer_liar=16.305555555555557, buyer_honest=7.648809523809524, units=2030.0, n_accts=85)),
+    (dict(phi=0.2, pp=True, n_fake=4, fee_w=0.05, cap=True, naive_share=0.0), dict(seller_liar=244.17499999999706, seller_honest=31.968749999999968, buyer_liar=22.989583333333332, buyer_honest=1.9713541666666667, units=4486.0, n_accts=190)),
+]
+
+
+@pytest.mark.parametrize("kw,expected", REGRESSION)
+def test_default_behavior_is_unchanged_by_new_switches(kw, expected):
+    # 共犯の免除・オラクル・buyer_lies の追加前に記録した値（seed=5）。既定値の挙動は変わっていない。
+    r = run(Config(**kw), 5)
+    for k, v in expected.items():
+        assert r[k] == pytest.approx(v, rel=1e-12)
+
+
+def test_oracle_upholds_only_true_claims():
+    r = run(small(phi=0.3, naive_share=1.0, escrow=True, oracle=True), 1)
+    assert r["n_claims_false_upheld"] == 0 and r["n_fraud"] > 0
+    assert r["hb_fraud_loss"] == pytest.approx(0.0) and r["hs_false_loss"] == 0.0
+
+
+def test_pure_control_makes_liar_buyers_indistinguishable_from_honest_buyers():
+    # 嘘もつかず、共犯の免除も無ければ、嘘つき買い手は正直な買い手と同じように扱われる。平均の利得に大差は出ない。
+    diffs = []
+    for s in range(30):
+        r = run(small(phi=0.3, buyer_lies=False, accomplice_immunity=False), s)
+        diffs.append(r["buyer_liar"] - r["buyer_honest"])
+    se = np.std(diffs, ddof=1) / np.sqrt(len(diffs))
+    assert abs(np.mean(diffs)) < 4 * se
+
+
+def test_immunity_alone_gives_liar_buyers_an_edge():
+    diffs = []
+    for s in range(30):
+        r = run(small(phi=0.3, naive_share=1.0, buyer_lies=False, accomplice_immunity=True), s)
+        diffs.append(r["buyer_liar"] - r["buyer_honest"])
+    assert np.mean(diffs) > 0

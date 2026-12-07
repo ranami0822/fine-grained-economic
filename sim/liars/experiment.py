@@ -3,7 +3,7 @@
 e1：対策32通り（ステーク×作り直し費用×PP×エスクロー×上限）× 嘘つきの割合 × 逃げ型の割合。n_fake=0。
 e2：偽アカウント（水増し）。n_fake と κ と手数料を振る（最良応答の n_fake を後で選ぶ）。
 e3：感度（ステーク額、κ、上限の伸び）。
-e4：内訳（嘘つき買い手が嘘をつかない対照）。
+e4：内訳（嘘をつくか × 共犯の免除の対照）。e5a：PP の強さの感度。e5b：完全な検証（オラクル）での対策の効き。
 結果の CSV には、コード版（git の HEAD）と未コミットの変更の有無を付ける。
 """
 from __future__ import annotations
@@ -44,10 +44,19 @@ def configs(exp: str) -> list[dict]:
     elif exp == "e3":
         for stake, kap, growth in itertools.product((0.0, 1.0, 3.0, 10.0), (0.0, 1.0, 3.0, 10.0, math.inf), (0.25, 0.5, 1.0)):
             out.append(dict(stake=stake, kappa=kap, cap_growth=growth, pp=True, escrow=True, cap=True, phi=0.2, naive_share=0.5))
-    elif exp == "e4":
+    elif exp == "e4":   # 内訳：嘘をつくか（buyer_lies）× 共犯の免除（accomplice_immunity）
         for d in defense_grid():
-            for phi, ns in itertools.product((0.2,), (0.0, 0.5, 1.0)):
-                out.append(dict(d, phi=phi, naive_share=ns, buyer_lies=False))
+            for ns, (lies, imm) in itertools.product((0.0, 0.5, 1.0), ((False, True), (True, False), (False, False))):
+                out.append(dict(d, phi=0.2, naive_share=ns, buyer_lies=lies, accomplice_immunity=imm))
+    elif exp == "e5a":  # PP の強さの感度
+        base = [dict(pp=True), dict(pp=True, escrow=True), dict(pp=True, escrow=True, stake=S_ON, cap=True)]
+        for b, w0, eta, ban, phi in itertools.product(base, (0.2, 0.4, 0.7, 0.9), (0.1, 0.3), (1, 2, 4), (0.1, 0.2, 0.4)):
+            out.append(dict(b, w0=w0, eta=eta, ban_after=ban, phi=phi, naive_share=0.5))
+    elif exp == "e5b":  # 完全な検証（オラクル）を参照にした、残りの対策の効き
+        for d in defense_grid():
+            out.append(dict(d, phi=0.0, naive_share=0.5, oracle=True))
+            for phi, ns in itertools.product(PHIS[1:], (0.0, 0.5, 1.0)):
+                out.append(dict(d, phi=phi, naive_share=ns, oracle=True))
     else:
         raise SystemExit(f"未知の実験: {exp}")
     return out

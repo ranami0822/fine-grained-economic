@@ -80,7 +80,7 @@ def group(rows, keys):
     return g
 
 
-def e1_tables(rows) -> list[str]:
+def e1_tables(rows, prefix="E1") -> list[str]:
     md = []
     base_units = {}
     for r in rows:
@@ -91,9 +91,10 @@ def e1_tables(rows) -> list[str]:
         sub = [r for r in rows if r["phi"] > 0 and r["naive_share"] == ns]
         g = group(sub, DEF_KEYS + ("phi",))
         combos = sorted({k[:5] for k in g}, key=lambda c: (sum(bool(x) for x in c), c))
-        md += [f"\n### E1：{label}（naive_share={ns}）", "セルは「判定 売り手側/買い手側の優位の平均（取引量の比）」。判定は ◎効く ×得をする △判定できず（定義は冒頭）。",
+        md += [f"\n### {prefix}：{label}（naive_share={ns}）", "セルは「判定 売り手側/買い手側の優位の平均（取引量の比）」。判定は ◎効く ×得をする △判定できず（定義は冒頭）。",
                "", "| 対策 | " + " | ".join(f"φ={p:g}" for p in phis) + " |", "|---|" + "---|" * len(phis)]
         eff_count = {p: 0 for p in phis}
+        side = {"s": {p: 0 for p in phis}, "b": {p: 0 for p in phis}}
         for c in combos:
             cells = []
             for p in phis:
@@ -105,10 +106,14 @@ def e1_tables(rows) -> list[str]:
                 adv_b = np.array([r["buyer_liar"] - r["buyer_honest"] for r in rs])
                 v = verdict(adv_s, adv_b)
                 eff_count[p] += v == "◎"
+                side["s"][p] += ci(adv_s)[2] <= 0
+                side["b"][p] += ci(adv_b)[2] <= 0
                 vol = np.mean([r["units"] for r in rs]) / np.mean(base_units[c])
                 cells.append(f"{v} {np.nanmean(adv_s):+.1f}/{np.nanmean(adv_b):+.1f}（{vol:.2f}）")
             md.append(f"| {combo_name(dict(zip(DEF_KEYS, c)))} | " + " | ".join(cells) + " |")
         md.append("| **◎の数（32通り中）** | " + " | ".join(str(eff_count[p]) for p in phis) + " |")
+        md.append("| 売り手側だけ「効く」の数 | " + " | ".join(str(side["s"][p]) for p in phis) + " |")
+        md.append("| 買い手側だけ「効く」の数 | " + " | ".join(str(side["b"][p]) for p in phis) + " |")
     return md
 
 
@@ -153,19 +158,42 @@ def e3_tables(rows) -> list[str]:
 
 
 def e4_tables(e1, e4) -> list[str]:
-    md = ["\n### E4：内訳。嘘つき買い手が嘘をつくか（E1）、つかないか（E4）で、嘘つき売り手の優位 adv_s がどう変わるか（φ=0.2）",
-          "差が大きいほど、嘘つき売り手の優位は「詐欺そのもの」ではなく、仲間の買い手が正直な競争相手を傷つける効果による。", "",
-          "| 対策 | 売り手の型 | adv_s（買い手が嘘） | adv_s（買い手は正直） | adv_b（買い手が嘘） |", "|---|---|---|---|---|"]
+    md = ["\n### E4：内訳（φ=0.2）。嘘をつくか × 共犯の免除（嘘つき売り手が嘘つき買い手を騙さない）",
+          "各セルは adv_s/adv_b（嘘つき−正直の平均利得差）。「両方」はE1（どちらも有り）。「嘘のみ」は共犯の免除を外した対照、「免除のみ」は嘘をつかせない対照、"
+          "「どちらも無し」は嘘つき買い手が正直な買い手と同じ振る舞いをする対照（adv_b はほぼ0になるはず）。", "",
+          "| 対策 | 売り手の型 | 両方（E1） | 嘘のみ | 免除のみ | どちらも無し |", "|---|---|---|---|---|---|"]
     k1 = group([r for r in e1 if r["phi"] == 0.2], DEF_KEYS + ("naive_share",))
-    k4 = group(e4, DEF_KEYS + ("naive_share",))
-    for k in sorted(k4, key=lambda k: (sum(bool(x) for x in k[:5]), k)):
-        if k not in k1:
-            continue
-        a1 = np.nanmean([r["seller_liar"] - r["seller_honest"] for r in k1[k]])
-        a4 = np.nanmean([r["seller_liar"] - r["seller_honest"] for r in k4[k]])
-        b1 = np.nanmean([r["buyer_liar"] - r["buyer_honest"] for r in k1[k]])
+    k4 = group(e4, DEF_KEYS + ("naive_share", "buyer_lies", "accomplice_immunity"))
+    def cell(rs):
+        return f"{np.nanmean([r['seller_liar'] - r['seller_honest'] for r in rs]):+.1f}/{np.nanmean([r['buyer_liar'] - r['buyer_honest'] for r in rs]):+.1f}"
+    for k in sorted(k1, key=lambda k: (sum(bool(x) for x in k[:5]), k)):
         typ = {0.0: "逃げ型", 0.5: "半々", 1.0: "素朴型"}[k[5]]
-        md.append(f"| {combo_name(dict(zip(DEF_KEYS, k[:5])))} | {typ} | {a1:+.1f} | {a4:+.1f} | {b1:+.1f} |")
+        c = [cell(k1[k])] + [cell(k4[k + v]) if (k + v) in k4 else "" for v in ((True, False), (False, True), (False, False))]
+        md.append(f"| {combo_name(dict(zip(DEF_KEYS, k[:5])))} | {typ} | " + " | ".join(c) + " |")
+    return md
+
+
+def e5a_tables(rows) -> list[str]:
+    md = ["\n### E5a：PP の強さの感度（naive_share=0.5）。セルは「判定 adv_s/adv_b（取引量は省略）」",
+          "w0：買い手の信用度の初期値、η：信用度の学習率、ban：申立てが何回認められたらアカウントを禁止するか。", ""]
+    g = group(rows, ("pp", "escrow", "stake", "cap", "phi", "w0", "eta", "ban_after"))
+    bases = sorted({k[:4] for k in g}, key=lambda c: (sum(bool(x) for x in c), c))
+    for b in bases:
+        name = combo_name(dict(stake=b[2], kappa=0.0, pp=b[0], escrow=b[1], cap=b[3]))
+        md += [f"\n{name}", "", "| φ | w0 | η | ban=1 | ban=2 | ban=4 |", "|---|---|---|---|---|---|"]
+        for phi in sorted({k[4] for k in g}):
+            for w0 in sorted({k[5] for k in g}):
+                for eta in sorted({k[6] for k in g}):
+                    cells = []
+                    for ban in (1, 2, 4):
+                        rs = g.get(b + (phi, w0, eta, float(ban)), [])
+                        if not rs:
+                            cells.append("")
+                            continue
+                        adv_s = np.array([r["seller_liar"] - r["seller_honest"] for r in rs])
+                        adv_b = np.array([r["buyer_liar"] - r["buyer_honest"] for r in rs])
+                        cells.append(f"{verdict(adv_s, adv_b)} {np.nanmean(adv_s):+.1f}/{np.nanmean(adv_b):+.1f}")
+                    md.append(f"| {phi:g} | {w0:g} | {eta:g} | " + " | ".join(cells) + " |")
     return md
 
 
@@ -185,6 +213,10 @@ def main() -> None:
         out += e3_tables(heads["e3.csv"])
     if "e4.csv" in heads and "e1.csv" in heads:
         out += e4_tables(heads["e1.csv"], heads["e4.csv"])
+    if "e5a.csv" in heads:
+        out += e5a_tables(heads["e5a.csv"])
+    if "e5b.csv" in heads:
+        out += e1_tables(heads["e5b.csv"], prefix="E5b（完全な検証＝オラクル）")
     (d / "summary-tables.md").write_text("\n".join(out) + "\n")
     print(f"→ {d / 'summary-tables.md'}（{len(out)} 行）")
 
