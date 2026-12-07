@@ -3,7 +3,7 @@ import numpy as np
 import pytest
 
 from sim.need import NeedScenario, allocate, make_need_world, need_solver
-from sim.need_decl import (A_LIES, FORM_A, FORM_B, FORM_C, FORM_TRUTH, D_MIN,
+from sim.need_decl import (A_LIES, FORM_A, FORM_B, FORM_B_LOW, FORM_C, FORM_TRUTH, D_MIN,
                            DeclScenario, Form, Observables, buyer_outcomes, declared_world, deviation_rows,
                            draw_need_asset, evaluate, flat_solver, infer_need, make_calibration, make_context,
                            pick_focal, solve_form)
@@ -191,3 +191,20 @@ def test_form_validation():
         Form("declared", "nope")
     with pytest.raises(ValueError):
         DeclScenario(sigma_d=-0.1)
+
+
+def test_band_low_never_overstates_assets_of_calibration_like_people_and_exceeds_cap_less_than_band_median():
+    """事後の追加 B_low：区分の代表値を下限にすると、中央値より払える上限の超過が少ない。"""
+    sc = NeedScenario(n_buyers=60, n_sellers=60)
+    over_med = over_low = 0
+    for seed in range(5):
+        w, ctx = _setup(seed, sc)
+        for form, name in ((FORM_B, "med"), (FORM_B_LOW, "low")):
+            r = solve_form(w, sc, DSC, seed, form, ctx)
+            n_over = evaluate(w, sc, r, seed)["cap_exceed_n"]
+            if name == "med":
+                over_med += n_over
+            else:
+                over_low += n_over
+    assert over_med > 0 and over_low < over_med
+    assert np.all(make_calibration(sc, DSC, 0).reps_low <= make_calibration(sc, DSC, 0).reps)

@@ -74,13 +74,14 @@ class Form:
     def __post_init__(self):
         if self.need_source not in ("truth", "declared", "infer_label", "infer_both"):
             raise ValueError(f"need_source が不正：{self.need_source}")
-        if self.price_form not in ("asset", "band", "flat"):
+        if self.price_form not in ("asset", "band", "band_low", "flat"):
             raise ValueError(f"price_form が不正：{self.price_form}")
 
 
 FORM_A = Form("declared", "asset")
 FORM_B = Form("infer_both", "band")
 FORM_C = Form("declared", "flat")
+FORM_B_LOW = Form("infer_both", "band_low")  # 事後の追加（plan.md E-5）：B の代表値を区分の下限にした変種
 FORM_TRUTH = Form("truth", "asset")
 
 
@@ -121,6 +122,7 @@ class Calibration:
     coef_both: np.ndarray   # d ~ 1 + ℓ のダミー + b
     edges: np.ndarray       # 資産の区分の境目（較正標本の分位）
     reps: np.ndarray        # 区分ごとの代表値（較正標本の中央値）
+    reps_low: np.ndarray    # 区分ごとの下限の代表値（事後の追加 B_low：区分の下の境目。最下位は較正標本の最小値）
     rmse_label: float       # 較正標本での推し量りの誤差（二乗平均の平方根。標本内）
     rmse_both: float
 
@@ -138,7 +140,8 @@ def make_calibration(sc: NeedScenario, dsc: DeclScenario, seed: int) -> Calibrat
                      for b in range(dsc.n_bands)])
     rl = float(np.sqrt(np.mean((np.clip(Xl @ cl, D_MIN, 1.0) - d) ** 2)))
     rb = float(np.sqrt(np.mean((np.clip(Xb @ cb, D_MIN, 1.0) - d) ** 2)))
-    return Calibration(coef_label=cl, coef_both=cb, edges=qs, reps=reps, rmse_label=rl, rmse_both=rb)
+    reps_low = np.concatenate([[float(A.min())], qs])
+    return Calibration(coef_label=cl, coef_both=cb, edges=qs, reps=reps, reps_low=reps_low, rmse_label=rl, rmse_both=rb)
 
 
 @dataclass(frozen=True, eq=False)
@@ -188,9 +191,9 @@ def declared_world(world: NeedWorld, sc: NeedScenario, dsc: DeclScenario, form: 
         dh = infer_need(ctx, True, shift)
     if form.price_form == "asset":
         Ah = world.A * a * np.exp(dsc.sigma_A * ctx.zA) if src != "truth" else world.A * a
-    elif form.price_form == "band":
+    elif form.price_form in ("band", "band_low"):
         band = np.searchsorted(ctx.cal.edges, world.A * a, side="right")
-        Ah = ctx.cal.reps[band]
+        Ah = (ctx.cal.reps if form.price_form == "band" else ctx.cal.reps_low)[band]
     else:
         Ah = world.A
     return replace(world, d=dh, A=Ah, cap=sc.cap_frac * Ah)
@@ -427,6 +430,21 @@ def _x5_task(args) -> list[dict]:
     return rows
 
 
+def _x4post_task(args) -> list[dict]:
+    """事後の追加（結果を見た後）：B の代表値を区分の下限にした B_low の水準と偏差。B（中央値）の
+    受け取った人の約 2 割で価格が真の払える上限を超えたため。ρ=0 のときだけ偏差も測る。"""
+    p, seed = args
+    sc, dsc = _worldfields(p)
+    world = make_need_world(sc, seed)
+    ctx = make_context(world, sc, dsc, seed)
+    rows = [{**p, "kind": "level", "mechanism": "B_low", "seed": seed,
+             **evaluate(world, sc, solve_form(world, sc, dsc, seed, FORM_B_LOW, ctx), seed)}]
+    if p.get("rho", 0.0) == 0.0:
+        for r in deviation_rows(world, sc, dsc, seed, FORM_B_LOW, ctx, pick_focal(world, seed), B_LIES):
+            rows.append({**p, "kind": "dev", "candidate": "B_low", **r})
+    return rows
+
+
 EXPERIMENTS = {
     "x1": (_x1_task, lambda: (
         _conds({"n_buyers": 60}, {"n_buyers": [60, 180], "rho": [0.0, -0.5], "sigma_d": [0.0, 0.1, 0.2, 0.4]}) +
@@ -436,6 +454,7 @@ EXPERIMENTS = {
     "x3": (_x3_task, lambda: _conds({"rho": 0.0}, {"n_buyers": [60, 180]})),
     "x4": (_x4_task, lambda: _conds({"rho": 0.0}, {"n_buyers": [60, 180]})),
     "x4levels": (_x4_levels_task, lambda: _conds({}, {"n_buyers": [60, 180], "rho": [0.0, -0.5]})),
+    "x4post": (_x4post_task, lambda: _conds({}, {"n_buyers": [60, 180], "rho": [0.0, -0.5]})),
     "x5": (_x5_task, lambda: _conds({"rho": 0.0}, {"n_buyers": [60, 180]})),
 }
 
