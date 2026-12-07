@@ -89,18 +89,26 @@ def test_experiment_rows_record_every_config_field():
 
 
 REGRESSION = [
-    (dict(phi=0.2), dict(seller_liar=60.52500000000009, seller_honest=30.737500000000008, buyer_liar=13.479166666666666, buyer_honest=8.359375, units=2882.0, n_accts=169)),
+    (dict(phi=0.2), dict(seller_liar=114.17500000000024, seller_honest=65.17500000000001, buyer_liar=27.229166666666668, buyer_honest=18.71875, units=6055.0, n_accts=424)),
     (dict(phi=0.3, stake=3.0, kappa=3.0, pp=True, escrow=True, cap=True), dict(seller_liar=38.13333333333343, seller_honest=0.175000000000002, buyer_liar=16.305555555555557, buyer_honest=7.648809523809524, units=2030.0, n_accts=85)),
-    (dict(phi=0.2, pp=True, n_fake=4, fee_w=0.05, cap=True, naive_share=0.0), dict(seller_liar=244.17499999999706, seller_honest=31.968749999999968, buyer_liar=22.989583333333332, buyer_honest=1.9713541666666667, units=4486.0, n_accts=190)),
+    (dict(phi=0.2, pp=True, n_fake=4, fee_w=0.05, cap=True, naive_share=0.0), dict(seller_liar=236.5499999999971, seller_honest=33.28124999999997, buyer_liar=23.854166666666668, buyer_honest=2.84375, units=4581.0, n_accts=208)),
 ]
 
 
 @pytest.mark.parametrize("kw,expected", REGRESSION)
 def test_default_behavior_is_unchanged_by_new_switches(kw, expected):
-    # 共犯の免除・オラクル・buyer_lies の追加前に記録した値（seed=5）。既定値の挙動は変わっていない。
+    # seed=5 の値。ゾンビ口座の修正（dead() を買い手の取引水準に合わせた、2026-12-07）の後に取り直した。
+    # 2つ目（全対策オン）は修正の前後で同じ値（そこでは作り直しの規則が効かないため）。
     r = run(Config(**kw), 5)
     for k, v in expected.items():
         assert r[k] == pytest.approx(v, rel=1e-12)
+
+
+def test_no_zombie_accounts_when_rebuild_is_free():
+    # 作り直しが無料（κ=0）なら、終了時に「誰も取引しないのに作り直されない口座」はほぼ残らない。
+    # 修正前は dead() が評判<0.55 かつ報告2件以上を要求し、買い手が避ける水準（≈0.67）との間で約35/40の口座がゾンビになった。
+    dead = [run(Config(phi=0.2), s)["n_unusable"] for s in range(4)]   # 修正前は 34〜38
+    assert max(dead) <= 5
 
 
 def test_oracle_upholds_only_true_claims():

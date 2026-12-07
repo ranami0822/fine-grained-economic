@@ -49,7 +49,6 @@ class Config:
     # 評判・信用度・作り直し
     rho0: float = 0.8
     n0: float = 3.0
-    rho_burn: float = 0.55
     window: int = 7
     eta: float = 0.1
     w0: float = 0.7
@@ -103,8 +102,13 @@ def run(cfg: Config, seed: int) -> dict[str, float]:
     def rho(a: Acct) -> float:
         return (a.sw + cfg.rho0 * cfg.n0) / (a.tw + cfg.n0)
 
+    def trade_floor() -> float:
+        """買い手が（小口でも）取引を避ける評判の水準。期待効用 ρ(v−p) ≥ (1−ρ)p(1−rec) から。"""
+        return cfg.p * (1 - rec[0]) / ((cfg.v - cfg.p) + cfg.p * (1 - rec[0]))
+
     def dead(a: Acct) -> bool:
-        return a.banned or (a.n_rep >= 2 and rho(a) < cfg.rho_burn)
+        """もう誰も取引しない口座（禁止、または評判が取引の水準を下回った）。作り直しの対象。"""
+        return a.banned or (a.n_rep >= 1 and rho(a) < trade_floor())
 
     def report(a: Acct, claim: bool, wt: float, w_cur: float) -> float:
         """報告を記録し、PP のとき信用度の新しい値を返す。"""
@@ -226,6 +230,9 @@ def run(cfg: Config, seed: int) -> dict[str, float]:
             bw[i] = report(a, claim, wt, bw[i])
 
     # 取引額の保存則：人の利得 + 運営の取り分 = 届いた価値 − かかった費用
+    n_dead_end = sum(1 for a in acct if dead(a))
+    # 禁止されていないのに評判が買い手の取引水準を下回る口座（dead() の定義に依らない検査用の数）
+    n_unusable = sum(1 for a in acct if not a.banned and rho(a) < trade_floor())
     resid = sprofit.sum() + bprofit.sum() + platform - (value_delivered - cost_incurred)
     hs, ls = stype == HONEST, stype != HONEST
     hb, lb = ~liar_b, liar_b
@@ -240,7 +247,7 @@ def run(cfg: Config, seed: int) -> dict[str, float]:
         hs_false_loss=stats["hs_false_loss"] / max(1, hs.sum()),
         n_fraud=stats["n_fraud"], n_claims_false=stats["n_claims_false"],
         n_claims_false_upheld=stats["n_claims_false_upheld"], n_hs_banned=stats["n_hs_banned"],
-        n_accts=stats["n_accts"], residual=float(resid),
+        n_accts=stats["n_accts"], residual=float(resid), n_dead_end=n_dead_end, n_unusable=n_unusable,
         fraud_gain=stats["fraud_gain"], fraud_claim_upheld=stats["fraud_claim_upheld"],
     )
     return out
