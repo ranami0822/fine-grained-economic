@@ -54,6 +54,14 @@
 | R41 | MPC による近似マッチング（厳密解との速さの差） | Efficient Privacy-Preserving Approximation of the Kidney Exchange Problem — Malte Breuer, Ulrike Meyer, Susanne Wetzel（arXiv 2023、会議録 2024・DOI 10.1145/3634737.3645015、arXiv 2302.13880） | verified（OpenAlex で題名・著者・年 2024・DOI。arXiv 版は 2023） | 一部（要旨と導入の比較数値） | https://arxiv.org/pdf/2302.13880 |
 | R42 | MPC＋ゼロ知識証明の暗号化注文板（Renegade）が実際に何を隠せていないか | Cryptographic Security Is Not Enough: Privacy Gaps in the Renegade Decentralized Dark Pool — Prerna Arote, Adrian Saiz, Oriol Saguillo, Lucianna Kiffer（2026、arXiv 2609.27100） | verified（arXiv 索引で題名・著者・年） | 一部（要旨と §I の冒頭） | https://arxiv.org/pdf/2609.27100 |
 | R43 | TEE を使う注文処理の実装例（運営者から注文を隠す） | 「Introducing BuilderNet」（BuilderNet ブログ、2024-11-18。著者名はページに無し） | verified（ページ本体を取得し題名・日付を確認） | 一部（本文の抜粋のみ） | https://buildernet.org/blog/introducing-buildernet |
+| R44 | 市場を通じた再分配（売り手が貧しいとき価格を上げる、価格の差を貧しい側へ） | Redistribution through Markets — Piotr Dworczak, Scott Duke Kominers, Mohammad Akbarpour（Econometrica 2021、DOI 10.3982/ECTA16671。2018 作業論文） | verified（OpenAlex で DOI・題名・著者。作業論文 PDF の1頁目でも題名・著者を確認） | 一部（2018-05-26 版の要旨と §1 冒頭。雑誌版は未読） | https://humcap.uchicago.edu/RePEc/hka/wpaper/Dworczak_Kominers_Akbarpour_2018_redistribution-through-markets.pdf |
+| R45 | 再分配を目的にした配分（市場より安い価格・無料と割当） | Redistributive Allocation Mechanisms — Mohammad Akbarpour, Piotr Dworczak, Scott Duke Kominers（Journal of Political Economy、DOI 10.1086/728111。OpenAlex の年は 2023、雑誌は 2024） | verified（OpenAlex で DOI・題名・著者。PDF の1頁目でも確認） | 一部（2023-06-22 版の要旨と §1） | https://sites.northwestern.edu/dworczak/files/2023/06/Redistributive-Allocation-Mechanisms.pdf |
+| R46 | 設計者の価値と支払う意思が別のときの最適な配分（市場か非市場か） | Market and non-market mechanisms for the optimal allocation of scarce resources — Daniele Condorelli（2013、Games and Economic Behavior 82:582–591、DOI 10.1016/j.geb.2013.08.008） | verified（OpenAlex で DOI・題名・著者・年。PDF 本体でも確認） | 一部（要旨、§1、定理1、系3・4、§5 の中間の形） | https://kgoldner.github.io/teaching/ordeals/uploads/Condorelli.pdf |
+| R47 | 価格か割当か、必要な人に届くのはどちらか | Is the price system or rationing more effective in getting a commodity to those who need it most? — Martin L. Weitzman（1977、Bell Journal of Economics、DOI 10.2307/3003300） | verified（OpenAlex で DOI・題名・著者・年） | 未読（入手先 PDF が 403） | https://doi.org/10.2307/3003300 |
+| R48 | フードバンクへの食料の配分（雑誌論文） | The Allocation of Food to Food Banks — Canice Prendergast（Journal of Political Economy、DOI 10.1086/720332。OpenAlex の年は 2022） | verified（OpenAlex で DOI・題名・著者） | 未読 | https://doi.org/10.1086/720332 |
+| R49 | 偽の通貨（shares）で入札する配分の実例 | How Food Banks Use Markets to Feed the Poor — Canice Prendergast（2017、Journal of Economic Perspectives 31(4):145、DOI 10.1257/jep.31.4.145） | verified（OpenAlex で DOI・題名・著者・年。AEA のページでも確認） | 要旨のみ（AEA のページ。PDF は 403） | https://www.aeaweb.org/articles?id=10.1257/jep.31.4.145 |
+| R50 | 妬みのなさ（envy-free）と公平（「不満がない」の形式化の候補） | Equity, envy, and efficiency — Hal R. Varian（1974、Journal of Economic Theory 9(1):63–91、DOI 10.1016/0022-0531(74)90075-1） | verified（OpenAlex で DOI・題名・著者・年・巻号頁） | 未読（ScienceDirect が 403、OpenAlex に要旨なし） | https://doi.org/10.1016/0022-0531(74)90075-1 |
+| R51 | 現金と現物の移転（自己選別） | Transfers in Cash and In-Kind: Theory Meets the Data — Janet Currie, Firouz Gahvari（2008、Journal of Economic Literature 46(2):333–83、DOI 10.1257/jel.46.2.333。NBER 作業論文 13557） | verified（OpenAlex で DOI・題名・著者・年。作業論文の要旨ページでも確認） | 一部（作業論文の要旨と §4 冒頭。雑誌版は未読） | https://www.nber.org/papers/w13557 |
 
 ## 気づいた点（事実のみ）
 - R4 の題名は「検証なしでの個人データの購入」で、計画では「ピア予測」とされている。この論文が計画の用途に当たるかは、読んでから判断する。段階1の問い3（個人情報の扱い）とも関係しうる。
@@ -61,5 +69,5 @@
 - R5・R6 は、計画のURLに接続できなかった（R5 は 403、R6 はプロキシ経由で取得できず）。2026-12-06 に別の入手元（上の表のURL）で本体の1頁目を確認した。内容は未読。
 
 ## 段階1で追加が必要（状況）
-- 2026-12-06 の文献調査で R9〜R43 を追加した（上の表）。Anoma の白書（R9）は書誌のみ確認し、本文は Zenodo に届かず未読。
+- 2026-12-06 の文献調査で R9〜R43 を追加した（上の表）。2026-12-07 に、作り直しの模型のための R44〜R51 を追加した（`stage1-intent/literature/D-need-allocation.md`）。Anoma の白書（R9）は書誌のみ確認し、本文は Zenodo に届かず未読。
 - 本文を読まずに書誌だけ確かめた出典（R30〜R36 など）は、読了欄に「未読」「要旨のみ」とある。根拠に使う前に読む。
