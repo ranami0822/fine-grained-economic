@@ -78,3 +78,11 @@ def test_cap_limits_volume_of_big_orders():
     base = np.mean([run(small(phi=0.0), s)["units"] for s in range(4)])
     capped = np.mean([run(small(phi=0.0, cap=True), s)["units"] for s in range(4)])
     assert capped < base
+
+
+def test_experiment_rows_record_every_config_field():
+    from dataclasses import fields
+    from sim.liars.experiment import _job
+    row = _job((dict(pp=True, phi=0.2, n_sellers=10, n_buyers=20, T=10), 0))
+    assert all(f.name in row for f in fields(Config))
+    assert row["escrow"] is False and row["cap_growth"] == 0.5 and row["seed"] == 0

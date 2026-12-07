@@ -55,8 +55,8 @@ def configs(exp: str) -> list[dict]:
 
 def _job(args):
     cfg_kwargs, seed = args
-    r = run(Config(**cfg_kwargs), seed)
-    return {**cfg_kwargs, "seed": seed, **r}
+    cfg = Config(**cfg_kwargs)
+    return {**asdict(cfg), "seed": seed, **run(cfg, seed)}  # 指定しなかった項目（既定値）も全部記録する
 
 
 def git_state() -> tuple[str, bool]:
