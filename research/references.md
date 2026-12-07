@@ -5,13 +5,13 @@
 
 | # | 計画での呼び名 | 実際の題名・著者・年（確認できた範囲） | 実在確認 | 読了 | URL |
 |---|---|---|---|---|---|
-| R1 | 人物性の証明 | A Cryptographic Framework for Proof of Personhood — Choudhuri, Garg, Lee, Montgomery, Policharla, Sinha（2026、IACR ePrint 2026/333） | verified（ページ本体の題名・著者・要旨を取得） | 要旨のみ | https://eprint.iacr.org/2026/333 |
-| R2 | 偽アカウント耐性の整理 | Scarcity Is Not Enough: Structural Limits of Linear Sybil Cost Under Parallelizable Resources — Maleki, Sainz, Legarda, Santos-Grueiro（2026、arXiv 2605.29651v2） | verified（OpenAlex/arXiv の索引で題名・著者・年） | 未 | https://arxiv.org/pdf/2605.29651 |
-| R3 | 社会的な信頼による方式の限界 | Identity and Personhood in Digital Democracy: Evaluating Inclusion, Equality, Security, and Privacy in Pseudonym Parties and Other Proofs of Personhood — Bryan Ford（2020、arXiv 2011.02412） | verified（索引） | 未 | https://arxiv.org/pdf/2011.02412 |
-| R4 | ピア予測 | Buying Private Data without Verification — Ghosh, Ligett, Roth, Schoenebeck（2014、arXiv 1404.6003） | verified（索引） | 一部（要旨・§1・§1.1。段階1 C で読んだ。`stage1-intent/literature/C-privacy.md`） | https://arxiv.org/pdf/1404.6003 |
-| R5 | ベイジアン真実血清（小規模集団向け） | A Robust Bayesian Truth Serum for Small Populations — Witkowski, Parkes（2012、AAAI-26、DOI 10.1609/aaai.v26i1.8261。OpenAlex の 2021 は索引上の年） | verified（2026-12-06、AAAI 公式 PDF の1頁目で題名・著者・掲載先を確認。計画のURLは403） | 未（1頁目のみ） | https://ojs.aaai.org/index.php/AAAI/article/download/8261/8120 （計画のURL：https://econcs.seas.harvard.edu/resource/witkowskiaaai12pdf） |
-| R6 | 共謀に強い支払い設計 | Collusion-resistant, incentive-compatible feedback payments — Jurca, Faltings（2007、ACM EC、DOI 10.1145/1250910.1250940） | verified（2026-12-06、EPFL Infoscience の PDF の1頁目で題名・著者・EC'07 を確認。計画のURLは取得できず） | 未（1頁目のみ） | https://infoscience.epfl.ch/bitstreams/82d5b128-b3b1-4e41-bcaf-f51b18e98d73/download （計画のURL：https://infoscience.epfl.ch/record/268998/files/Jurca2007a.pdf?version=1） |
-| R7 | エスクローのメカニズム設計 | Incentive-Compatible Escrow Mechanisms — Witkowski, Seuken, Parkes（AAAI 2011） | verified（PDF本体の1頁目で題名・著者・掲載先を確認） | 未 | https://dash.harvard.edu/server/api/core/bitstreams/7312037c-8d7c-6bd4-e053-0100007fdf3b/content |
+| R1 | 人物性の証明 | A Cryptographic Framework for Proof of Personhood — Choudhuri, Garg, Lee, Montgomery, Policharla, Sinha（2026、IACR ePrint 2026/333） | verified（ページ本体の題名・著者・要旨を取得） | 要旨のみ（2026-12-07、ePrint の要旨ページ。PDF は Cloudflare の確認画面で取得できず）。`stage2-liars/literature/S-sybil.md` | https://eprint.iacr.org/2026/333 |
+| R2 | 偽アカウント耐性の整理 | Scarcity Is Not Enough: Structural Limits of Linear Sybil Cost Under Parallelizable Resources — Maleki, Sainz, Legarda, Santos-Grueiro（2026、arXiv 2605.29651v2） | verified（OpenAlex/arXiv の索引で題名・著者・年） | 全文（v2、23頁、§1〜§11・表1〜3・図1〜2。2026-12-07）。`stage2-liars/literature/S-sybil.md` | https://arxiv.org/pdf/2605.29651 |
+| R3 | 社会的な信頼による方式の限界 | Identity and Personhood in Digital Democracy: Evaluating Inclusion, Equality, Security, and Privacy in Pseudonym Parties and Other Proofs of Personhood — Bryan Ford（2020、arXiv 2011.02412） | verified（索引） | 一部（要旨、§2、§3.1 冒頭、§4.1・表1、§4.5〜§4.7、§5。表1の列の対応は未確認。2026-12-07）。`stage2-liars/literature/S-sybil.md` | https://arxiv.org/pdf/2011.02412 |
+| R4 | ピア予測 | Buying Private Data without Verification — Ghosh, Ligett, Roth, Schoenebeck（2014、arXiv 1404.6003） | verified（索引） | 一部（要旨・§1・§1.1・§2・§3.1〜3.3 の定義と定理の主張・最終節。証明・命題3.2・§3.4 は未読）。`stage1-intent/literature/C-privacy.md`、`stage2-liars/literature/P-peerpred-escrow.md` | https://arxiv.org/pdf/1404.6003 |
+| R5 | ベイジアン真実血清（小規模集団向け） | A Robust Bayesian Truth Serum for Small Populations — Witkowski, Parkes（2012、AAAI-26、DOI 10.1609/aaai.v26i1.8261。OpenAlex の 2021 は索引上の年） | verified（2026-12-06、AAAI 公式 PDF の1頁目で題名・著者・掲載先を確認。計画のURLは403） | 全文（pp.1492–1498）。取得元は AAAI CDN の PDF https://cdn.aaai.org/ojs/8261/8261-13-11789-1-2-20201228.pdf （計画のURL・ojs.aaai.org は 2026-12-07 に取得できず）。`stage2-liars/literature/P-peerpred-escrow.md` | https://ojs.aaai.org/index.php/AAAI/article/download/8261/8120 （計画のURL：https://econcs.seas.harvard.edu/resource/witkowskiaaai12pdf） |
+| R6 | 共謀に強い支払い設計 | Collusion-resistant, incentive-compatible feedback payments — Jurca, Faltings（2007、ACM EC、DOI 10.1145/1250910.1250940） | verified（2026-12-06、EPFL Infoscience の PDF の1頁目で題名・著者・EC'07 を確認。計画のURLは取得できず） | 未（本体 EC'07 に届かず：2026-12-07 Infoscience はボット確認、CiteSeerX は接続リセット。1頁目のみ別の取得で確認済み）。拡張版 R60 で代替して読んだが、R60 の結果が R6 にあるかは未確認 | https://infoscience.epfl.ch/bitstreams/82d5b128-b3b1-4e41-bcaf-f51b18e98d73/download （計画のURL：https://infoscience.epfl.ch/record/268998/files/Jurca2007a.pdf?version=1） |
+| R7 | エスクローのメカニズム設計 | Incentive-Compatible Escrow Mechanisms — Witkowski, Seuken, Parkes（AAAI 2011） | verified（PDF本体の1頁目で題名・著者・掲載先を確認） | 全文（DASH の著者版8頁、"Forthcoming" 表記）。`stage2-liars/literature/P-peerpred-escrow.md` | https://dash.harvard.edu/server/api/core/bitstreams/7312037c-8d7c-6bd4-e053-0100007fdf3b/content |
 | R8 | x402の発見層（Bazaar）の実利用 | 「What are agents buying in Coinbase's x402 Bazaar discovery layer?」— Jeremy DuCheny（Turnkey ブログ、2026-10-23） | verified（ページ本体で題名・著者・日付） | 全文（段階1 A で読んだ。`stage1-intent/literature/A-prior-intent.md`） | https://www.turnkey.com/blog/agents-buying-coinbases-x402-bazaar-discovery-layer |
 
 ### 段階1の文献調査で追加（2026-12-06。R9〜R18：A、R19〜R36：B、R37〜R43：C）
@@ -63,3 +63,8 @@
 ## 段階1で追加が必要（状況）
 - 2026-12-06 の文献調査で R9〜R43 を追加した（上の表）。Anoma の白書（R9）は書誌のみ確認し、本文は Zenodo に届かず未読。
 - 本文を読まずに書誌だけ確かめた出典（R30〜R36 など）は、読了欄に「未読」「要旨のみ」とある。根拠に使う前に読む。
+
+### 段階2の文献調査で追加（2026-12-07）
+| # | この研究での用途 | 実際の題名・著者・年 | 実在確認 | 読了 | URL |
+|---|---|---|---|---|---|
+| R60 | 共謀に強いピア予測（R6 の雑誌拡張版。支払い規則を式で読むために使用） | Mechanisms for Making Crowds Truthful — Jurca, Faltings（2009、JAIR 34:209–253、arXiv 1401.3451） | verified（2026-12-07、arXiv API の題名と PDF 1頁目の誌名・巻・頁。DOI は未確認） | 一部（要旨・§1一部・§2・命題3.1・§4.1・§4 の命題の主張と表1・表3）。`stage2-liars/literature/P-peerpred-escrow.md` | https://arxiv.org/pdf/1401.3451v1 |
