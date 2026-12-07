@@ -301,6 +301,7 @@ def deviation_rows(world: NeedWorld, sc: NeedScenario, dsc: DeclScenario, seed: 
                 "G_w": float(w1[i] - w0[i]), "G_need": float(nd1[i] - nd0[i]),
                 "harm_others": float((w1[others] - w0[others]).sum()),
                 "n_changed": int((res1.assign != res0.assign).sum()),
+                "status_ref": str(res0.info.get("milp_status", "")), "status_dev": str(res1.info.get("milp_status", "")),
             })
     return rows
 
@@ -375,7 +376,10 @@ def _x3_task(args) -> list[dict]:
     ctx = make_context(world, sc, dsc, seed)
     focal = pick_focal(world, seed)
     rows = []
-    for ref in ((1.0, 0.0), (0.5, 0.5)):
+    # n=180 では「全員が同じ嘘」の基準を外す（MILP が 60 秒の上限に当たる seed があり、72 回の嘘ごとに起きて終わらない。
+    # 最初の実行はこれで 2.5 時間で中止した。sim-design-need-decl.md §3 の 5）
+    refs = ((1.0, 0.0), (0.5, 0.5)) if sc.n_buyers <= 60 else ((1.0, 0.0),)
+    for ref in refs:
         lies = list(A_LIES) + [(ref[0], ref[1], 0.0)]
         for r in deviation_rows(world, sc, dsc, seed, FORM_A, ctx, focal, lies, ref):
             rows.append({**p, **r})
