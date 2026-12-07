@@ -67,7 +67,7 @@ def per_seed(rows: list[dict], fn) -> dict[int, float]:
 def group(rows: list[dict], keys: list[str]) -> dict[tuple, list[dict]]:
     g = defaultdict(list)
     for r in rows:
-        g[tuple(r[k] for k in keys)].append(r)
+        g[tuple(0.0 if r[k] is None else r[k] for k in keys)].append(r)
     return dict(sorted(g.items(), key=lambda kv: tuple(str(x) for x in kv[0])))
 
 
