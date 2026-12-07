@@ -432,14 +432,14 @@ def _x5_task(args) -> list[dict]:
 
 def _x4post_task(args) -> list[dict]:
     """事後の追加（結果を見た後）：B の代表値を区分の下限にした B_low の水準と偏差。B（中央値）の
-    受け取った人の約 2 割で価格が真の払える上限を超えたため。ρ=0 のときだけ偏差も測る。"""
+    受け取った人の約 2 割で価格が真の払える上限を超えたため。ρ=0 かつ n=60 のときだけ偏差も測る。"""
     p, seed = args
     sc, dsc = _worldfields(p)
     world = make_need_world(sc, seed)
     ctx = make_context(world, sc, dsc, seed)
     rows = [{**p, "kind": "level", "mechanism": "B_low", "seed": seed,
              **evaluate(world, sc, solve_form(world, sc, dsc, seed, FORM_B_LOW, ctx), seed)}]
-    if p.get("rho", 0.0) == 0.0:
+    if p.get("rho", 0.0) == 0.0 and sc.n_buyers <= 60:  # n=180 は MILP が重く、最初の実行（30 分）で終わらなかった
         for r in deviation_rows(world, sc, dsc, seed, FORM_B_LOW, ctx, pick_focal(world, seed), B_LIES):
             rows.append({**p, "kind": "dev", "candidate": "B_low", **r})
     return rows
