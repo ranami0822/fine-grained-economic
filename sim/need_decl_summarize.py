@@ -2,7 +2,7 @@
 
 使い方：python -m sim.need_decl_summarize --dir research/stage2-liars/results/E-main
 どの表も、**seed を単位に集計してから**平均と 95% 信頼区間（t 分布）を出す（同じ世界の中の買い手・嘘は独立でない）。
-表の中の判定語は仮説の「外れた判定」（plan.md E-2）をそのまま機械的に当てたもので、解釈ではない。
+判定語を機械的に出しているのは X1（H3-1）と X2（H3-3 の順序）だけ。ほかの仮説の判定は、表の値を plan.md の E-2 の「外れた判定」に人が当てて E-6 に書いた。
 """
 from __future__ import annotations
 
@@ -190,8 +190,6 @@ def s_x3(rows: list[dict]) -> str:
             best[key] = r
     for k, rs in group(list(best.values()), ["n_buyers", "asset_quartile"]).items():
         pos = [r for r in rs if r["G_w"] > 1e-12]
-        def over(col, pi=0.25):
-            return float(np.mean([(r["G_w"] * (1 - pi) / pi) > r[col] for r in pos])) if pos else float("nan")
         body.append([*(f"{x:g}" for x in k), len(rs),
                      fmt(ci(per_seed(rs, lambda x: _share_pos(x)).values()), 2),
                      fmt(ci(per_seed(rs, lambda x: float(np.mean([r["G_w"] for r in x]))).values()), 4),
@@ -203,8 +201,11 @@ def s_x3(rows: list[dict]) -> str:
                table(["n", "資産四分位", "行数", "最良の嘘で G_w>0 の割合", "最良の G_w 平均", "F*>κA の割合", "F*>A の割合", "F*/A の平均"], body))
     nt = sum(1 for r in rows if str(r["status_ref"]).startswith("timeout") or str(r["status_dev"]).startswith("timeout"))
     nt6 = sum(1 for r in ref_l if str(r["status_ref"]).startswith("timeout") or str(r["status_dev"]).startswith("timeout"))
+    back = [r for r in ref_l if r["a"] == 1.0 and r["q"] == 0.0]
+    back_ok = [r for r in back if not (str(r["status_ref"]).startswith("timeout") or str(r["status_dev"]).startswith("timeout"))]
     out.append(f"MILP の状態：時間切れ（`timeout_feasible`。最適とは限らない解）の行 = {nt} / {len(rows)}（うち H3-6 の表 {nt6} / {len(ref_l)}）。"
-               "H3-6 で時間切れの行を除いても、真実に戻る嘘の G_w>0 の割合は同じだった（0.03）。")
+               f"H3-6 の「真実に戻る」(a=1, q=0) の G_w>0 の割合：全行 {fmt(ci(per_seed(back, lambda x: _share_pos(x)).values()), 3)}、"
+               f"時間切れの行を除く {fmt(ci(per_seed(back_ok, lambda x: _share_pos(x)).values()), 3)}（seed が丸ごと除かれると seed 数が減る）。")
     return "\n\n".join(out)
 
 

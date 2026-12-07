@@ -14,7 +14,7 @@
 8. 過去のチャットの内容を、根拠として無理に引用しない。過去のやりとりから導いた結論を書くときは、その旨を明記する。
 
 ## 今の方針（2026-12-07、利用者の案。全文は `research/stage2-liars/direction-2026-12-07.md`）
-- 現在地：段階1は終了（2026-12-07）。次は段階2。始めるときは `research/stage2-liars/handoff-2026-12-07.md` を最初に読む。
+- 現在地：段階1は終了（2026-12-07）。段階2の本流（需要度・資産の申告の嘘）は一巡目が済み（`research/stage2-liars/plan.md` の E-5〜E-9）。次の問いは E-9-5。
 - 順番：Python（`sim/`）で候補を比べて仕組みを選ぶ → 仕組みが固まってから Lean で性質を証明する（中心は「嘘をついても得をしない」。ほかに「払える上限を超えない」「売り手は費用を下回らない」）。形が動いているうちは証明を書かない。
 - 嘘は後回しにせず、設計の中身として扱う。ゲーム理論で、嘘の費用が嘘の得を上回るようにする（担保の没収、確率 × 罰 ＞ 得、評判）。
 - 仕組みは独自に作る。前例は真似でなく照らし合わせに使う（不可能と分かっていることを作り直さない、独自点を示す）。
@@ -33,7 +33,8 @@
 - 実行：`python -m pytest tests -q`（土台のテスト）
 - 条件の組み合わせの実験：`python -m sim.experiment --config <json> --out <csv>`（軸と仕組みの説明は `research/stage1-intent/sim-design.md`、設定の例は `research/stage1-intent/results/configs/example.json`）
 - 段階2（`sim/liars/`、設計は `research/stage2-liars/sim-design.md`）：道具A（小さなゲームの厳密計算）`python -m sim.liars.run_peerpred --out <dir>`、道具B（取引市場）`python -m sim.liars.experiment --exp e1|e2|e3|e4 --seeds 20 --out <csv>`、判定表 `python -m sim.liars.summarize --dir <dir>`
-- 依存：`pip install -r requirements.txt`
+- 段階2の本流（`sim/need_decl.py`、設計 `research/stage2-liars/sim-design-need-decl.md`、仮説と結果 `research/stage2-liars/plan.md` の E）：`python -m sim.need_decl --exp x1|x2|x3|x4|x4levels|x4post|x5 --seeds 20 --procs 4 --out <csv>`、表 `python -m sim.need_decl_summarize --dir research/stage2-liars/results/E-main`（n=180 の実験は計 30〜45 分。MILP が 60 秒の上限に当たる seed がある）
+- 依存：`pip install -r requirements.txt`（新しい環境では最初に入れる。入っていないとテストが集められない）
 
 ### ライブラリ選定（2026-12-06 決定）
 基準：依存を増やさない／seed で再現できる／仕組みの中身を自分で制御できる（mechanism の違いを比べる研究なので、ライブラリに仕組みを隠さない）。

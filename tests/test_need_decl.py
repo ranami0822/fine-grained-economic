@@ -208,3 +208,78 @@ def test_band_low_never_overstates_assets_of_calibration_like_people_and_exceeds
                 over_low += n_over
     assert over_med > 0 and over_low < over_med
     assert np.all(make_calibration(sc, DSC, 0).reps_low <= make_calibration(sc, DSC, 0).reps)
+
+
+# ---- 独立レビューの指摘への対応（テストの穴） ----
+
+def test_band_form_asset_lie_changes_price_only_when_it_crosses_a_band():
+    """候補 B の資産の嘘：区分を跨ぐ申告では価格が変わり、跨がない申告では結果が厳密に同じ（レビュー指摘1）。"""
+    crossed = same = 0
+    for seed in range(4):
+        w, ctx = _setup(seed)
+        band = np.searchsorted(ctx.cal.edges, w.A, side="right")
+        for i in range(w.n_buyers):
+            r0 = solve_form(w, SC, DSC, seed, FORM_B, ctx)
+            if r0.assign[i] < 0:
+                continue
+            for a in (0.99, 0.1):
+                a_vec = np.ones(w.n_buyers)
+                a_vec[i] = a
+                new_band = np.searchsorted(ctx.cal.edges, w.A[i] * a, side="right")
+                if new_band == band[i] and a == 0.99:
+                    r1 = solve_form(w, SC, DSC, seed, FORM_B, ctx, a=a_vec)
+                    assert np.array_equal(r0.assign, r1.assign) and np.array_equal(r0.price, r1.price)
+                    same += 1
+                elif new_band < band[i]:
+                    r1 = solve_form(w, SC, DSC, seed, FORM_B, ctx, a=a_vec)
+                    if r1.assign[i] >= 0:
+                        assert r1.price[i] < r0.price[i]
+                        crossed += 1
+            if same >= 3 and crossed >= 3:
+                break
+        if same >= 3 and crossed >= 3:
+            break
+    assert same >= 3 and crossed >= 3
+
+
+def test_need_gain_uses_true_need_and_fit_of_the_new_item():
+    """G_need = d_i（真の値）× f_ij（受け取った品との合い具合）の差（レビュー指摘2）。
+    基準で受け取れない買い手が q=1 で受け取れたとき、G_need = d_i·f_ij になる。"""
+    sc = NeedScenario(n_buyers=40, n_sellers=10)
+    hits = 0
+    for seed in range(6):
+        w = make_need_world(sc, seed)
+        ctx = make_context(w, sc, DSC, seed)
+        f = w.fit_matrix()
+        res0 = solve_form(w, sc, DSC, seed, FORM_A, ctx)
+        for i in np.flatnonzero(res0.assign < 0)[:6]:
+            q = np.zeros(w.n_buyers)
+            q[i] = 1.0
+            res1 = solve_form(w, sc, DSC, seed, FORM_A, ctx, q=q)
+            if res1.assign[i] >= 0:
+                row = deviation_rows(w, sc, DSC, seed, FORM_A, ctx, np.array([i]), [(1.0, 1.0, 0.0)])[0]
+                assert row["need_ref"] == 0.0
+                assert row["G_need"] == pytest.approx(w.d[i] * f[i, res1.assign[i]], rel=1e-12)
+                assert w.d[i] < 0.99  # 申告した d̂=1 ではなく真の d で数えている
+                hits += 1
+    assert hits >= 3
+
+
+@pytest.mark.parametrize("seed", range(4))
+def test_attribution_per_person_other_winners_do_not_gain_when_allocation_unchanged(seed):
+    """一人ずつの帰属：配り先が変わらず、嘘をついた人の価格が下がるとき、他の受け取る人の価格は誰も下がらない
+    （λ が共通に上がる）。保存則（合計 0）の言い換えでは見つからない、価格の付け先の誤りを見つける（レビュー指摘3）。"""
+    w, ctx = _setup(seed)
+    r0 = solve_form(w, SC, DSC, seed, FORM_A, ctx)
+    checked = 0
+    for i in np.flatnonzero(r0.assign >= 0)[:10]:
+        for a in (0.5, 0.1):
+            a_vec = np.ones(w.n_buyers)
+            a_vec[i] = a
+            r1 = solve_form(w, SC, DSC, seed, FORM_A, ctx, a=a_vec)
+            if np.array_equal(r0.assign, r1.assign) and r1.price[i] < r0.price[i] - 1e-12:
+                others = (r0.assign >= 0) & (np.arange(w.n_buyers) != i)
+                assert np.all(r1.price[others] >= r0.price[others] - 1e-9)
+                assert r1.price[others].sum() > r0.price[others].sum()
+                checked += 1
+    assert checked >= 3
