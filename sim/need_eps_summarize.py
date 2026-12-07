@@ -7,12 +7,12 @@ from __future__ import annotations
 import argparse, os
 import numpy as np, pandas as pd
 
-KAPPA = 0.3
+KAPPA = 0.3  # --kappa で上書き（x6k は 1.0）
 PSIS = (0.3, 1.0)
 
 
-def load(d: str) -> pd.DataFrame:
-    return pd.read_csv(os.path.join(d, "x6.csv"))
+def load(d: str, name: str) -> pd.DataFrame:
+    return pd.read_csv(os.path.join(d, name))
 
 
 def dev_rows(df: pd.DataFrame) -> pd.DataFrame:
@@ -86,10 +86,16 @@ def h44(df: pd.DataFrame, x: pd.DataFrame) -> str:
     z_un = z[(z["capped_dev"] == 0) & (z["capped_ref"] == 0)]
     z_nz = int((z_un["G_w"].abs() > 1e-9).sum())
     z_all_nz = int((z["G_w"].abs() > 1e-9).sum())
-    # 頭打ちの有無を問わず、嘘のあとで focal 自身が頭打ちになった行
+    # post hoc（単体テストと同じ論理）：η=0 で変わるのは i の上限だけ。i 自身が嘘の後で頭打ちでなければ価格は変わらないはず
+    zf = z[z["price_dev"] < z["cap"] * z["a"] - 1e-9]  # cap は真の上限、a 倍が申告の上限
+    z_f_nz = int((zf["G_w"].abs() > 1e-9).sum())
     t2 = md(g)
+    ph = x[(x["same_alloc"] == 1) & (x["won_ref"] == 1) & (x["a"] == 0.5)].groupby("price_eta")["rel"].agg(行数="size", 中央値="median", 平均="mean").reset_index()
+    t2 += "\n\n（post hoc）同じ集計で、頭打ちの有る行も含める（配り先が変わらない行）\n\n" + md(ph)
     return (f"水準（seed 平均）\n\n{t1}\n\na=0.5 の相対の得（事前登録の条件）の η ごとの中央値\n\n{t2}\n\n"
-            f"η=0、配り先が変わらない行：頭打ち無し {len(z_un)} 行のうち G_w≠0 は {z_nz} 行。頭打ちを含めた {len(z)} 行のうち G_w≠0 は {z_all_nz} 行（**上限の経路**。post hoc）。")
+            f"η=0、配り先が変わらない行：事前登録の条件（誰も頭打ちでない）は {len(z_un)} 行で、そのうち G_w≠0 は {z_nz} 行。"
+            f"頭打ちを含めた {len(z)} 行のうち G_w≠0 は {z_all_nz} 行（**上限の経路**。post hoc）。"
+            f"post hoc：i 自身が嘘の後で頭打ちでない {len(zf)} 行のうち G_w≠0 は {z_f_nz} 行。")
 
 
 def h45(x: pd.DataFrame) -> str:
@@ -108,18 +114,42 @@ def h45(x: pd.DataFrame) -> str:
     return md(pd.DataFrame(rows))
 
 
+def x3_h45(path: str, psi_list=PSIS) -> str:
+    """E の x3（候補 A、n=180、基準は全員正直）の資産の嘘（q=0）の行で、配り先が変わる（他の人の受け取りが変わる）嘘の期待の得。"""
+    d = pd.read_csv(path)
+    s = d[(d["need_source"] == "declared") & (d["price_form"] == "asset") & (d["q"] == 0) & (d["a"] < 1) & (d["ref_a"] == 1) & (d["ref_q"] == 0)].copy()
+    s["dp"] = s["price_ref"] - s["price_dev"]
+    rows = []
+    for nb, sn in s.groupby("n_buyers"):
+        for psi in psi_list:
+            pi = KAPPA / (KAPPA + psi)
+            sn = sn.assign(eg=(1 - pi) * sn["G_w"] - pi * psi * sn["A"])
+            for label, c in (("他の人の受け取りが変わらない（n_changed=0）", sn["n_changed"] == 0), ("他の人の受け取りが変わる（n_changed>0）", sn["n_changed"] > 0)):
+                t = sn[c]
+                rows.append({"n": int(nb), "ψ": psi, "区分": label, "行数": len(t), "G_w>0 の行": int((t["G_w"] > 1e-12).sum()),
+                             "期待の得>0 の行": int((t["eg"] > 1e-12).sum()), "最大": t["eg"].max() if len(t) else np.nan})
+    return md(pd.DataFrame(rows)) if len(s) else "（該当行なし）"
+
+
 def main() -> None:
+    global KAPPA
     ap = argparse.ArgumentParser()
     ap.add_argument("--dir", default="research/stage2-liars/results/F-eps")
+    ap.add_argument("--file", default="x6.csv")
+    ap.add_argument("--kappa", type=float, default=0.3)
+    ap.add_argument("--x3", default="", help="E の x3.csv（H4-5 の配り先が変わる側。事前登録の再集計）")
     a = ap.parse_args()
-    df = load(a.dir)
+    KAPPA = a.kappa
+    df = load(a.dir, a.file)
     x = dev_rows(df)
     n_to = int((df.get("milp_timeout", 0) == 1).sum()) if "milp_timeout" in df else 0
-    parts = [f"# F（X6/X7）の集計表\n\n行数 {len(df)}（偏差 {len(x)}）、MILP 上限に当たった行 {n_to}。",
+    parts = [f"# F（X6/X7）の集計表（{a.file}、κ={KAPPA}）\n\n行数 {len(df)}（偏差 {len(x)}）、MILP 上限に当たった行 {n_to}。",
              "## H4-1 閉形式（P1）\n\n" + h41(x), "## H4-2 相対の得\n\n" + h42(x), "## H4-3 監査の下限 π*\n\n" + h43(x),
              "## H4-4 η の交換\n\n" + h44(df, x), "## H4-5 監査つきの期待の得\n\n" + h45(x)]
+    if a.x3:
+        parts.append("## H4-5（続き）E の x3（n=180、基準は全員正直）の資産の嘘\n\n" + x3_h45(a.x3))
     text = "\n\n".join(parts) + "\n"
-    with open(os.path.join(a.dir, "summary-x7.md"), "w", encoding="utf-8") as f:
+    with open(os.path.join(a.dir, "summary-" + os.path.splitext(a.file)[0] + ".md"), "w", encoding="utf-8") as f:
         f.write(text)
     print(text)
 
