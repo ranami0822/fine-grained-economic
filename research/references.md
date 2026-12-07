@@ -78,3 +78,15 @@
 | # | この研究での用途 | 実際の題名・著者・年 | 実在確認 | 読了 | URL |
 |---|---|---|---|---|---|
 | R60 | 共謀に強いピア予測（R6 の雑誌拡張版。支払い規則を式で読むために使用） | Mechanisms for Making Crowds Truthful — Jurca, Faltings（2009、JAIR 34:209–253、arXiv 1401.3451） | verified（2026-12-07、arXiv API の題名と PDF 1頁目の誌名・巻・頁。DOI は未確認） | 一部（要旨・§1一部・§2・命題3.1・§4.1・§4 の命題の主張と表1・表3）。`stage2-liars/literature/P-peerpred-escrow.md` | https://arxiv.org/pdf/1401.3451v1 |
+
+### 段階2の本流・ゲーム理論の文献候補（2026-12-07、plan.md の F で「未確認」としていたもの）
+確かめたのは書誌の実在だけ（reference-lookup、OpenAlex の題名・著者・年の照合）。**どれも本文は読んでいない**。内容に基づく主張（何を示した論文か）は、読むまで本文で使わない。新規性の主張の根拠にもしない。
+| # | この研究での用途（候補） | 題名・著者・年 | 実在確認 | 読了 | DOI（OpenAlex の記録） |
+|---|---|---|---|---|---|
+| R61 | 費用のかかる状態確認（監査）の枠組み | Optimal contracts and competitive markets with costly state verification — Townsend（1979） | verified（2026-12-07） | 未読 | 10.1016/0022-0531(79)90031-0 |
+| R62 | 監査と罰（有限責任）の理論 | Samurai Accountant: A Theory of Auditing and Plunder — Border, Sobel（1987） | verified（2026-12-07。最初に私が書いた題名は誤りで not_found。正しい題で verified） | 未読 | 10.2307/2297481 |
+| R63 | 監査・保険・再分配 | Optimal Auditing, Insurance, and Redistribution — Mookherjee, Png（1989） | verified（2026-12-07） | 未読 | 10.2307/2937855 |
+| R64 | 部分的に確かめられる情報の機構設計 | Partially Verifiable Information and Mechanism Design — Green, Laffont（1986） | verified（2026-12-07。最初に書いた題名は誤りで mismatch。正しい題で verified） | 未読 | 10.2307/2297639 |
+| R65 | 申告の嘘と監査確率・罰の古典 | Income tax evasion: a theoretical analysis — Allingham, Sandmo（1972） | verified（2026-12-07） | 未読 | 10.1016/0047-2727(72)90010-2 |
+| R66 | 申告が分類・割当を動かす場合の戦略的な振る舞い | Strategic Classification — Hardt, Megiddo, Papadimitriou, Wootters（2016） | verified（2026-12-07） | 未読 | 10.1145/2840728.2840730 |
+| R67 | 申告に依る累進の古典（申告の誘因の枠） | An Exploration in the Theory of Optimum Income Taxation — Mirrlees（1971） | verified（2026-12-07） | 未読 | 10.2307/2296779 |
