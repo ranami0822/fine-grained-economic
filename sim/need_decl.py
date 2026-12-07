@@ -319,7 +319,8 @@ def _conds(base: dict, axes: dict) -> list[dict]:
 
 def _worldfields(p: dict) -> tuple[NeedScenario, DeclScenario]:
     sc = NeedScenario(n_buyers=p.get("n_buyers", 60), n_sellers=p.get("n_sellers", 60),
-                      need_asset_corr=p.get("rho", 0.0), price_eta=p.get("price_eta", 1.0))
+                      need_asset_corr=p.get("rho", 0.0), price_eta=p.get("price_eta", 1.0),
+                      cap_frac=p.get("cap_frac", 0.3))
     dsc = DeclScenario(sigma_d=p.get("sigma_d", 0.0), sigma_A=p.get("sigma_A", 0.0),
                        sigma_label=p.get("sigma_label", 0.3), sigma_behav=p.get("sigma_behav", 0.3))
     return sc, dsc
@@ -510,6 +511,8 @@ EXPERIMENTS = {
     "x6": (_x6_task, lambda: (
         _conds({"n_buyers": 60, "rho": 0.0}, {"price_eta": [0.0, 0.5, 1.0, 2.0]}) +
         _conds({"n_buyers": 180, "rho": 0.0, "levels_only": 1}, {"price_eta": [0.0, 0.5, 1.0, 2.0]}))),
+    # post hoc（x6 の結果を見たあとに追加）：κ=0.3 では η≠1 で頭打ち無しの行が 0 だったため、上限を緩めて閉形式を確かめる
+    "x6k": (_x6_task, lambda: _conds({"n_buyers": 60, "rho": 0.0, "cap_frac": 1.0}, {"price_eta": [0.0, 0.5, 1.0, 2.0]})),
     "x4post": (_x4post_task, lambda: _conds({}, {"n_buyers": [60, 180], "rho": [0.0, -0.5]})),
     "x5": (_x5_task, lambda: _conds({"rho": 0.0}, {"n_buyers": [60, 180]})),
 }
