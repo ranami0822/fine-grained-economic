@@ -16,6 +16,10 @@ intent はインテント型：宣言（declare）を通した値で、中央の
 §4.1 価格の規則（intent_price）："share"（既定）は §5 の個別価格。"posted" は定価 c_j(1+markup) の和で取引し、
 候補（MILP・列挙・貪欲 solver）を「定価の和 ≤ 予算、宣言上の効用 ≥ 0」に絞る。割当の目的（宣言上の余剰）は同じ。
 §4.1 品の期限：どの仕組みも、各期に残っている品は出品済みで期限内（World.live）で売れていない品。
+§4.2 negotiate は LLM を使わない分散の AI 交渉：各期に nego_rounds 回、いる未成立の参加者のエージェントが、
+欲しい種類ごとに乱数で選んだ nego_search 品だけを見て、宣言上の余剰が最良の選択肢（solve._Options）を提案し、
+各品の売り手は品あたりの価格が最も高い提案を仮に受ける。組のすべての品に受けられた提案だけが成立する。
+宣言（軸5・6）と価格の規則は intent と同じ。軸7と batch_interval は使わない。乱数列は [seed, 8, t, r]。
 設計：sim-design.md §2・§4・§5。
 """
 from __future__ import annotations
@@ -26,11 +30,12 @@ from typing import NamedTuple
 import numpy as np
 
 from .scenario import Scenario, axis_is_off, check_implemented
-from .solve import _best_bundle, bid_allowed, solve_buyer_item, solve_exact, solve_greedy
+from .solve import _Options, _best_bundle, bid_allowed, solve_buyer_item, solve_exact, solve_greedy
 from .world import World
 
 DECLARE_STREAM = 5  # 軸5（宣言の誤差）の乱数列の番号
 PRIVACY_STREAM = 6  # 軸6（プライバシー費用）の乱数列の番号
+NEGO_STREAM = 8     # AI 交渉（negotiate。軸ではない。§4.2）の乱数列の番号
 
 
 class Trade(NamedTuple):
@@ -287,5 +292,78 @@ def intent(world: World, scenario: Scenario, seed: int) -> list[Trade]:
     return trades
 
 
+def negotiate(world: World, scenario: Scenario, seed: int) -> list[Trade]:
+    """AI 交渉（設計 §4.2）。LLM を使わない分散の交渉：中央の solver は無い。
+
+    各期 t（batch_interval は使わない）に nego_rounds 回、次を繰り返す。
+    1. 提案：期 t にいる未成立の参加者（軸6）のエージェントが、乱数列 [seed, 8, t, r] の一様乱数 u
+       （買い手×品。期・回ごとに1回だけ引く）で、欲しい各種類から残っている品のうち u[i, j] が小さい
+       nego_search 品（同点は品の番号順）だけを見て、宣言上の余剰が最良の選択肢（_Options.best）を提案する。
+    2. 価格：intent と同じ規則（"share"：min(Σc + intent_share·余剰, 予算)、"posted"：定価の和）。
+       売り手が比べる品あたりの価格は、提案の価格を品の費用の比で分けたもの（費用の和が 0 なら等分）。
+    3. 各品の売り手は、品あたりの価格が最も高い提案を仮に受ける（同点は買い手の番号の小さい方）。
+    4. すべての品に受けられた提案だけが成立する。成立しなかった組が仮に受けられていた品は、次の回に残る。
+    宣言（軸5・6）は intent と同じ。軸7のパラメータは使わない。
+    取引の順は期、回、買い手の番号の順。
+    """
+    check_implemented(scenario)
+    for name in ("nego_search", "nego_rounds"):
+        x = getattr(scenario, name)
+        if isinstance(x, bool) or not isinstance(x, (int, np.integer)) or x < 1:
+            raise ValueError(f"{name} は 1 以上の整数（{x!r}）")
+    if scenario.intent_price not in INTENT_PRICES:
+        raise ValueError(f'intent_price は "share" か "posted"（{scenario.intent_price!r}）')
+    prices = _list_prices(world, scenario) if scenario.intent_price == "posted" else None
+    declared = declare(world, scenario, seed)
+    participates, _, _ = participant_costs(world, scenario, seed)
+    c, b = world.c, world.budget
+    n_b, n_s, search = world.n_buyers, world.n_sellers, int(scenario.nego_search)
+    types = [np.flatnonzero(world.want[i]) for i in range(n_b)]
+    taken = np.zeros(n_s, dtype=bool)
+    done = np.zeros(n_b, dtype=bool)
+    trades: list[Trade] = []
+    for t in range(world.n_periods):
+        present = (world.arrive <= t) & (t <= world.deadline)
+        for r in range(int(scenario.nego_rounds)):
+            u = np.random.default_rng([seed, NEGO_STREAM, t, r]).random((n_b, n_s))
+            active = present & ~done & participates
+            avail = ~taken & world.live(t)
+            if not active.any() or not avail.any():
+                continue
+            opts = _Options(declared, t, active, avail, prices)
+            by_type = [np.flatnonzero(avail & (world.item_type == tau))
+                       for tau in range(world.want.shape[1])]
+            props: dict[int, tuple[tuple[int, ...], float]] = {}  # 買い手 → (品のタプル, 価格)
+            best_of: dict[int, tuple[float, int]] = {}            # 品 → (品あたりの価格, 買い手)
+            for i in np.flatnonzero(active):
+                i = int(i)
+                sample = np.zeros(n_s, dtype=bool)
+                for tau in types[i]:
+                    cand = by_type[tau]
+                    sample[cand[np.argsort(u[i, cand], kind="stable")[:search]]] = True
+                got = opts.best(i, avail & sample)
+                if got is None:
+                    continue
+                items, surplus = got
+                cost = float(sum(c[j] for j in items))
+                if prices is None:
+                    price = min(cost + scenario.intent_share * surplus, float(b[i]))
+                else:
+                    price = float(sum(prices[j] for j in items))
+                props[i] = (items, price)
+                for j in items:
+                    # 費用の和が 0 の組（生成した世界では起きない。手で作った世界の用心）は等分
+                    per_item = price if len(items) == 1 else (
+                        price * float(c[j]) / cost if cost > 0 else price / len(items))
+                    if j not in best_of or per_item > best_of[j][0]:  # 買い手の昇順なので同点は先の買い手
+                        best_of[j] = (per_item, i)
+            for i, (items, price) in props.items():
+                if all(best_of[j][1] == i for j in items):
+                    trades.append(Trade(i, items, price, t))
+                    done[i] = True
+                    taken[list(items)] = True
+    return trades
+
+
 MECHANISMS = {"fcfs": fcfs, "pay_order": pay_order,
-              "coarse_posted": coarse_posted, "intent": intent}
+              "coarse_posted": coarse_posted, "intent": intent, "negotiate": negotiate}

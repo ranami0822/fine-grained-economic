@@ -11,6 +11,7 @@
 - 集計：
   - `python research/stage1-intent/results/summarize.py <config> <csv> [指標...]` → `summary-tables.md` の「その他の設定」。
   - `python research/stage1-intent/results/crossover.py <csv> <x の列> value_sigma` → `summary-tables.md` の「境目」。境目は、intent と fcfs の efficiency の seed 平均の差が 0 になる x を、隣り合う2点の線形補間で求めた値。
+  - 95% 区間：`crossover.py <csv> <x の列> value_sigma --boot 2000`（seed を組のまま復元抽出で 2000 回選び直す。乱数 default_rng(0)。直線でつなぐことの誤差は含まない）。CSV は同じで、集計だけ足した。
 - 共通：seed 0〜19（20個）、仕組みは fcfs・pay_order・coarse_posted・intent。ほかのパラメータは `sim/scenario.py` の既定値。各設定で変えた値は `configs/<名前>.json`。
 - 値は 20 seed の平均 ± 1.96×標準誤差。`efficiency` は予算を見ない本当の最適（費用なし）に対する余剰の比。
 - 第1回（`../2026-12-06-sweeps/`）との違い：solver の解の扱い（第1回は最大の解だけを採用、第2回は合成＋補充）が変わったため、solver を使う設定で S≥2 の値は第1回と比べられない（S=1 は同じ値になった）。ほかの軸がすべて切のときの値は第1回と同じ（基準の intent 1.000、fcfs 0.919）。
