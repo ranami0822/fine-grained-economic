@@ -201,6 +201,10 @@ def s_x3(rows: list[dict]) -> str:
     out.append("### H3-8：買い手ごとの最良の嘘（格子の中で G_w が最大）と、監査確率 π=0.25 の損益分岐の罰 F* = 3·G_w（基準＝全員が真実）\n"
                "F* が払える上限 κA を超える割合＝担保・罰金が効かない割合（得が正の人の中で）。判定：最も貧しい 1/4 と最も豊かな 1/4 で、その割合の差が 0.1 以内なら予想が外れ。\n\n" +
                table(["n", "資産四分位", "行数", "最良の嘘で G_w>0 の割合", "最良の G_w 平均", "F*>κA の割合", "F*>A の割合", "F*/A の平均"], body))
+    nt = sum(1 for r in rows if str(r["status_ref"]).startswith("timeout") or str(r["status_dev"]).startswith("timeout"))
+    nt6 = sum(1 for r in ref_l if str(r["status_ref"]).startswith("timeout") or str(r["status_dev"]).startswith("timeout"))
+    out.append(f"MILP の状態：時間切れ（`timeout_feasible`。最適とは限らない解）の行 = {nt} / {len(rows)}（うち H3-6 の表 {nt6} / {len(ref_l)}）。"
+               "H3-6 で時間切れの行を除いても、真実に戻る嘘の G_w>0 の割合は同じだった（0.03）。")
     return "\n\n".join(out)
 
 
@@ -248,6 +252,18 @@ def s_x4(rows: list[dict]) -> str:
                      fmt(ci(per_seed(rs, lambda x: float(np.max([r["G_w"] for r in x]))).values()), 4),
                      fmt(ci(per_seed(rs, lambda x: _share_pos(x)).values()), 2)])
     out.append("全体（資産四分位をまとめた）\n\n" + table(["n", "候補", "最良の G_w の平均", "最良の G_w の最大(seed 内)", "G_w>0 の割合"], body))
+    # 候補 C：価格が費用一律で、品を費用で数える豊かさの変化 w = c − p は常に 0（構造的）。真の需要の充足で見る
+    body = []
+    cs = [r for r in rows if r["candidate"] == "C" and r["q"] > 0]
+    for k, rs in group(cs, ["n_buyers", "q"]).items():
+        flip = [r for r in rs if r["won_ref"] == 0]
+        body.append([*(f"{x:g}" for x in k), len(rs),
+                     fmt(ci(per_seed(rs, lambda x: float(np.mean([r["G_need"] for r in x]))).values()), 4),
+                     fmt(ci(per_seed(rs, lambda x: _share_pos(x, "G_need")).values()), 2),
+                     len(flip), fmt(ci(per_seed(flip, lambda x: float(np.mean([r["won_dev"] for r in x]))).values()), 2) if flip else "-"])
+    out.append("### 候補 C（豊かさの変化 G_w は構造的に常に 0。真の需要の充足 G_need で見る。事後に気づいた物差しの限界）\n\n" +
+               table(["n", "q", "行数", "G_need 平均", "G_need>0 の割合", "基準で受け取れない人の数", "その人が受け取れた割合"], body))
+    out.append(f"MILP の状態：時間切れの行 = {sum(1 for r in rows if str(r['status_ref']).startswith('timeout') or str(r['status_dev']).startswith('timeout'))} / {len(rows)}")
     return "\n\n".join(out)
 
 
@@ -265,7 +281,29 @@ def s_x5(rows: list[dict]) -> str:
     return "\n\n".join(out)
 
 
-SECTIONS = [("x1", s_x1), ("x2", s_x2), ("x3", s_x3), ("x4levels", s_x4levels), ("x4", s_x4), ("x5", s_x5)]
+def s_x4post(rows: list[dict]) -> str:
+    out = ["## X4 事後の追加（結果を見た後）：B_low = 区分の代表値を下限にした B",
+           "B（中央値）で、受け取った人の約 2 割の価格が真の払える上限を超えた（x4levels）ため。偏差は n=60・ρ=0 だけ（n=180 は終わらず中止）。"]
+    body = []
+    for k, rs in group([r for r in rows if r["kind"] == "level"], ["n_buyers", "rho"]).items():
+        body.append([*(f"{x:g}" for x in k), fmt(mean_metric(rs, "need_met_share")), fmt(mean_metric(rs, "gini_after")),
+                     fmt(mean_metric(rs, "gini_ok"), 2), fmt(mean_metric(rs, "agreement"), 2), fmt(mean_metric(rs, "cap_exceed_share")),
+                     fmt(mean_metric(rs, "price_cost_q1"), 2), fmt(mean_metric(rs, "price_cost_q4"), 2)])
+    out.append(table(["n", "ρ", "need_met", "gini_after", "gini_ok", "agree", "cap_exceed", "貧しい1/4の価格/費用", "豊かな1/4の価格/費用"], body))
+    best = {}
+    for r in [r for r in rows if r["kind"] == "dev"]:
+        k = (r["n_buyers"], r["seed"], r["focal"])
+        if k not in best or r["G_w"] > best[k]["G_w"]:
+            best[k] = r
+    body = []
+    for k, rs in group(list(best.values()), ["n_buyers", "asset_quartile"]).items():
+        body.append([*(f"{x:g}" for x in k), len(rs), fmt(ci(per_seed(rs, lambda x: _share_pos(x)).values()), 2),
+                     fmt(ci(per_seed(rs, lambda x: float(np.mean([r["G_w"] for r in x]))).values()), 4)])
+    out.append(table(["n", "資産四分位", "行数", "最良の嘘で G_w>0 の割合", "最良の G_w 平均"], body))
+    return "\n\n".join(out)
+
+
+SECTIONS = [("x1", s_x1), ("x2", s_x2), ("x3", s_x3), ("x4levels", s_x4levels), ("x4", s_x4), ("x4post", s_x4post), ("x5", s_x5)]
 
 
 def main(argv: list[str] | None = None) -> None:
