@@ -319,7 +319,7 @@ def _conds(base: dict, axes: dict) -> list[dict]:
 
 def _worldfields(p: dict) -> tuple[NeedScenario, DeclScenario]:
     sc = NeedScenario(n_buyers=p.get("n_buyers", 60), n_sellers=p.get("n_sellers", 60),
-                      need_asset_corr=p.get("rho", 0.0))
+                      need_asset_corr=p.get("rho", 0.0), price_eta=p.get("price_eta", 1.0))
     dsc = DeclScenario(sigma_d=p.get("sigma_d", 0.0), sigma_A=p.get("sigma_A", 0.0),
                        sigma_label=p.get("sigma_label", 0.3), sigma_behav=p.get("sigma_behav", 0.3))
     return sc, dsc
@@ -430,6 +430,59 @@ def _x5_task(args) -> list[dict]:
     return rows
 
 
+def predicted_asset_lie_price(dw_ref: NeedWorld, sc: NeedScenario, res_ref: NeedResult, i: int, a: float) -> float:
+    """plan.md F-3 の P1：配り先が変わらず、価格が払える上限に頭打ちにならないときの、買い手 i が資産を a 倍に
+    申告したときの価格。p_i(a) = R·ω_i(a) / (ω_i(a) + Σ_{k≠i} ω_k)、ω_k = Â_k^η (1 − d̂_k + ε)（受け取る人 k）。
+    dw_ref は基準の申告の世界。中央値は ω に共通の因子で、比に入ると消える（導出）。"""
+    win = res_ref.assign >= 0
+    om = (dw_ref.A ** sc.price_eta) * (1.0 - dw_ref.d + sc.price_eps)
+    om_i = (a ** sc.price_eta) * om[i]
+    rest = float(om[win].sum() - om[i])
+    return float(res_ref.price[win].sum() * om_i / (om_i + rest))
+
+
+X6_LIES = (1.0, 0.9, 0.5, 0.25, 0.1)
+
+
+def _x6_task(args) -> list[dict]:
+    """X6（plan.md F-5）：価格の累進の強さ η を振る。資産の嘘（q=0）の偏差の得と、P1 の予測価格。
+    levels_only の条件は水準（累進の度合い・貧富の差）だけ。"""
+    p, seed = args
+    sc, dsc = _worldfields(p)
+    world = make_need_world(sc, seed)
+    ctx = make_context(world, sc, dsc, seed)
+    res0 = solve_form(world, sc, dsc, seed, FORM_A, ctx)
+    rows = [{**p, "kind": "level", "seed": seed, **evaluate(world, sc, res0, seed)}]
+    if p.get("levels_only"):
+        return rows
+    n = world.n_buyers
+    f = world.fit_matrix()
+    dw0 = declared_world(world, sc, dsc, FORM_A, ctx)
+    w0, nd0 = buyer_outcomes(world, res0, f)
+    cap_ref = bool(np.any(res0.price[res0.assign >= 0] >= dw0.cap[res0.assign >= 0] - 1e-9))
+    qa = np.searchsorted(np.quantile(world.A, [0.25, 0.5, 0.75]), world.A, side="right")
+    for i in pick_focal(world, seed):
+        for a in X6_LIES:
+            av = np.ones(n)
+            av[i] = a
+            res1 = solve_form(world, sc, dsc, seed, FORM_A, ctx, a=av)
+            dw1 = declared_world(world, sc, dsc, FORM_A, ctx, a=av)
+            w1, nd1 = buyer_outcomes(world, res1, f)
+            win1 = res1.assign >= 0
+            same = bool(np.array_equal(res0.assign, res1.assign))
+            ppred = predicted_asset_lie_price(dw0, sc, res0, int(i), a) if res0.assign[i] >= 0 else float("nan")
+            rows.append({**p, "kind": "dev", "seed": seed, "focal": int(i), "asset_quartile": int(qa[i]) + 1,
+                         "A": float(world.A[i]), "d": float(world.d[i]), "cap": float(world.cap[i]), "a": a,
+                         "won_ref": int(res0.assign[i] >= 0), "won_dev": int(res1.assign[i] >= 0),
+                         "price_ref": float(res0.price[i]), "price_dev": float(res1.price[i]), "p_pred": ppred,
+                         "R": float(res0.price.sum()),
+                         "G_w": float(w1[i] - w0[i]), "G_need": float(nd1[i] - nd0[i]),
+                         "same_alloc": int(same), "capped_ref": int(cap_ref),
+                         "capped_dev": int(np.any(res1.price[win1] >= dw1.cap[win1] - 1e-9)),
+                         "status_ref": str(res0.info.get("milp_status", "")), "status_dev": str(res1.info.get("milp_status", ""))})
+    return rows
+
+
 def _x4post_task(args) -> list[dict]:
     """事後の追加（結果を見た後）：B の代表値を区分の下限にした B_low の水準と偏差。B（中央値）の
     受け取った人の約 2 割で価格が真の払える上限を超えたため。ρ=0 かつ n=60 のときだけ偏差も測る。"""
@@ -454,6 +507,9 @@ EXPERIMENTS = {
     "x3": (_x3_task, lambda: _conds({"rho": 0.0}, {"n_buyers": [60, 180]})),
     "x4": (_x4_task, lambda: _conds({"rho": 0.0}, {"n_buyers": [60, 180]})),
     "x4levels": (_x4_levels_task, lambda: _conds({}, {"n_buyers": [60, 180], "rho": [0.0, -0.5]})),
+    "x6": (_x6_task, lambda: (
+        _conds({"n_buyers": 60, "rho": 0.0}, {"price_eta": [0.0, 0.5, 1.0, 2.0]}) +
+        _conds({"n_buyers": 180, "rho": 0.0, "levels_only": 1}, {"price_eta": [0.0, 0.5, 1.0, 2.0]}))),
     "x4post": (_x4post_task, lambda: _conds({}, {"n_buyers": [60, 180], "rho": [0.0, -0.5]})),
     "x5": (_x5_task, lambda: _conds({"rho": 0.0}, {"n_buyers": [60, 180]})),
 }

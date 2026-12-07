@@ -6,7 +6,7 @@ from sim.need import NeedScenario, allocate, make_need_world, need_solver
 from sim.need_decl import (A_LIES, FORM_A, FORM_B, FORM_B_LOW, FORM_C, FORM_TRUTH, D_MIN,
                            DeclScenario, Form, Observables, buyer_outcomes, declared_world, deviation_rows,
                            draw_need_asset, evaluate, flat_solver, infer_need, make_calibration, make_context,
-                           pick_focal, solve_form)
+                           pick_focal, predicted_asset_lie_price, solve_form)
 
 SC = NeedScenario(n_buyers=30, n_sellers=20)
 DSC = DeclScenario()
@@ -283,3 +283,60 @@ def test_attribution_per_person_other_winners_do_not_gain_when_allocation_unchan
                 assert r1.price[others].sum() > r0.price[others].sum()
                 checked += 1
     assert checked >= 3
+
+
+# ---- plan.md F-3 P1：価格の閉形式 ----
+
+@pytest.mark.parametrize("eta", [0.5, 1.0, 2.0])
+def test_closed_form_price_matches_simulation_when_allocation_unchanged_and_uncapped(eta):
+    sc = NeedScenario(n_buyers=40, n_sellers=30, price_eta=eta, cap_frac=1.0)  # 上限を緩め、頭打ちの無い例を作る
+    checked = 0
+    for seed in range(4):
+        w = make_need_world(sc, seed)
+        ctx = make_context(w, sc, DSC, seed)
+        res0 = solve_form(w, sc, DSC, seed, FORM_A, ctx)
+        dw0 = declared_world(w, sc, DSC, FORM_A, ctx)
+        for i in np.flatnonzero(res0.assign >= 0)[:8]:
+            for a in (0.9, 0.5):
+                av = np.ones(w.n_buyers)
+                av[i] = a
+                res1 = solve_form(w, sc, DSC, seed, FORM_A, ctx, a=av)
+                dw1 = declared_world(w, sc, DSC, FORM_A, ctx, a=av)
+                win0, win1 = res0.assign >= 0, res1.assign >= 0
+                capped = (np.any(res0.price[win0] >= dw0.cap[win0] - 1e-9) or np.any(res1.price[win1] >= dw1.cap[win1] - 1e-9))
+                if np.array_equal(res0.assign, res1.assign) and not capped:
+                    assert res1.price[i] == pytest.approx(predicted_asset_lie_price(dw0, sc, res0, int(i), a), abs=1e-9)
+                    checked += 1
+    assert checked >= 10
+
+
+def _eta0_pairs():
+    sc = NeedScenario(n_buyers=40, n_sellers=30, price_eta=0.0, cap_frac=1.0)
+    out = []
+    for seed in range(4):
+        w = make_need_world(sc, seed)
+        ctx = make_context(w, sc, DSC, seed)
+        res0 = solve_form(w, sc, DSC, seed, FORM_A, ctx)
+        for i in np.flatnonzero(res0.assign >= 0)[:10]:
+            av = np.ones(w.n_buyers)
+            av[i] = 0.5
+            res1 = solve_form(w, sc, DSC, seed, FORM_A, ctx, a=av)
+            dw1 = declared_world(w, sc, DSC, FORM_A, ctx, a=av)
+            # η=0 では嘘で変わるのは i の上限だけ。i が嘘の後で頭打ちでなければ、λ も ω も変わらない
+            capped = bool(res1.price[i] >= dw1.cap[i] - 1e-9)
+            out.append((np.array_equal(res0.assign, res1.assign), capped, res0.price[i], res1.price[i]))
+    return out
+
+
+def test_eta_zero_asset_lie_leaves_price_unchanged_when_uncapped_and_allocation_unchanged():
+    ok = [(p0, p1) for same, capped, p0, p1 in _eta0_pairs() if same and not capped]
+    assert len(ok) >= 5
+    for p0, p1 in ok:
+        assert p1 == pytest.approx(p0, abs=1e-9)
+
+
+def test_eta_zero_asset_lie_still_changes_price_through_the_cap_channel():
+    """η=0 でも、頭打ちが起きる条件では資産の嘘で価格が動く（上限 κ·Â が申告に依るため）。
+    plan.md F の H4-4 は「頭打ちが無いとき」に限る、という範囲を固定するテスト。"""
+    moved = [(p0, p1) for same, capped, p0, p1 in _eta0_pairs() if same and capped and abs(p1 - p0) > 1e-9]
+    assert len(moved) >= 5
