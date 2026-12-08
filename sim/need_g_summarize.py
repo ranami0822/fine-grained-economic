@@ -108,10 +108,50 @@ def x10(d: pd.DataFrame) -> str:
     return t + "\n\n**H5-4 の判定（n=180、嘘のある行をまとめて）**\n\n" + md(pd.DataFrame(h)) if h else t
 
 
+def m1(d: pd.DataFrame) -> str:
+    """H6-1：基準で受け取れない買い手の過半数は δ≤0.5 で受け取れる（最小 δ の中央値が 0.3 前後）。届かない人は δ=∞ として数える。"""
+    n = len(d)
+    reach = d[d["reachable"] == 1]
+    within = int(((d["reachable"] == 1) & (d["delta_flip"] <= 0.5 + 1e-12)).sum())
+    q = reach["delta_flip"].quantile([0.1, 0.25, 0.5, 0.75, 0.9]) if len(reach) else pd.Series(dtype=float)
+    all_med = d["delta_flip"].fillna(np.inf).median()
+    head = (f"受け取れない買い手 {n} 人（seed {d['seed'].nunique()} 個）。δ=1 で届く {len(reach)} 人（{len(reach)/n:.3f}）、δ≤0.5 で受け取れる {within} 人（{within/n:.3f}）。"
+            f"届かない人を ∞ として数えた中央値 {all_med:.4g}、届く人だけの中央値 {reach['delta_flip'].median():.4g}。"
+            f"単調性の検査（δ=0.5 の直接の解きと二分法の結果が合う）：{int(d['consistent'].sum())}/{n}。受け取れた時の G_need の平均 {reach['G_need_flip'].mean():.4g}。")
+    qt = pd.DataFrame({"分位": [0.1, 0.25, 0.5, 0.75, 0.9], "最小 δ（届く人だけ）": q.to_numpy() if len(q) else np.nan})
+    byq = d.groupby("asset_quartile").apply(lambda g: pd.Series({"人数": len(g), "δ≤0.5 の割合": float(((g["reachable"] == 1) & (g["delta_flip"] <= 0.5 + 1e-12)).mean()),
+                                                                  "最小 δ の中央値（届く人）": g.loc[g["reachable"] == 1, "delta_flip"].median()}), include_groups=False).reset_index()
+    verdict = "支持" if within / n > 0.5 else "外れ"
+    return head + f"\n\n**H6-1 の判定：{verdict}**（δ≤0.5 で受け取れる割合 {within/n:.3f}、基準は 0.5 超）\n\n" + md(qt) + "\n\n資産四分位別\n\n" + md(byq)
+
+
+def m2(d: pd.DataFrame) -> str:
+    """H6-2：ある τ で (a) 偏差者の E[G_need]/δ の 95 分位 ≤ 0.5、かつ (b) 正直な買い手の need_met の落ち幅 ≤ 0.05（τ=0 との差、絶対値）。"""
+    lv = d[d["kind"] == "level"]
+    dv = d[d["kind"] == "dev"].copy()
+    base = lv[lv["tau"] == 0.0]["need_met_share"].mean()
+    rows = []
+    for tau, g in dv.groupby("tau"):
+        e = g.groupby(["seed", "focal", "delta"]).agg(EG=("G_need", "mean"), win=("won_dev", "mean"), loss=("other_need_loss", "mean")).reset_index()
+        e["EG_per_delta"] = e["EG"] / e["delta"]
+        nm = lv[lv["tau"] == tau]["need_met_share"].mean()
+        q95 = float(e["EG_per_delta"].quantile(0.95))
+        drop = float(base - nm)
+        rows.append({"τ": tau, "偏差の単位数": len(e), "平均 E[G_need]": e["EG"].mean(), "E[G]/δ の 95 分位": q95, "E[G]/δ の平均": e["EG_per_delta"].mean(),
+                     "他の人の需要の損失 平均": e["loss"].mean(), "need_met（正直）": nm, "落ち幅（τ=0 との差）": drop,
+                     "(a) 95分位≤0.5": "はい" if q95 <= 0.5 else "いいえ", "(b) 落ち幅≤0.05": "はい" if drop <= 0.05 else "いいえ"})
+    t = pd.DataFrame(rows)
+    ok = t[(t["τ"] > 0) & (t["(a) 95分位≤0.5"] == "はい") & (t["(b) 落ち幅≤0.05"] == "はい")]
+    verdict = ("支持（τ=" + ", ".join(f"{v:g}" for v in ok["τ"]) + "）") if len(ok) else "外れ（どの τ でも (a)(b) の両方は満たさない）"
+    return f"**H6-2 の判定：{verdict}**\n\n" + md(t)
+
+
 def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--x5", default="")
     ap.add_argument("--x10", default="")
+    ap.add_argument("--m1", default="")
+    ap.add_argument("--m2", default="")
     ap.add_argument("--out", default="research/stage2-liars/results/G-need")
     a = ap.parse_args()
     parts = ["# G（X9・X10）の集計表"]
@@ -120,6 +160,10 @@ def main() -> None:
     if a.x10:
         d10 = pd.read_csv(a.x10)
         parts.append(f"## X10 他の買い手の需要の損失（{len(d10)} 行）\n\n" + x10(d10))
+    if a.m1:
+        parts.append("## M1 閾値を越えるのに要る最小の δ\n\n" + m1(pd.read_csv(a.m1)))
+    if a.m2:
+        parts.append("## M2 雑音つきの配り方\n\n" + m2(pd.read_csv(a.m2)))
     text = "\n\n".join(parts) + "\n"
     os.makedirs(a.out, exist_ok=True)
     with open(os.path.join(a.out, "summary-tables.md"), "w", encoding="utf-8") as f:
