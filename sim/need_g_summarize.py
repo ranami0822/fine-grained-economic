@@ -141,9 +141,26 @@ def m2(d: pd.DataFrame) -> str:
                      "他の人の需要の損失 平均": e["loss"].mean(), "need_met（正直）": nm, "落ち幅（τ=0 との差）": drop,
                      "(a) 95分位≤0.5": "はい" if q95 <= 0.5 else "いいえ", "(b) 落ち幅≤0.05": "はい" if drop <= 0.05 else "いいえ"})
     t = pd.DataFrame(rows)
+    # post hoc：seed 単位のブートストラップ（2000 回、乱数 seed 0）。95 分位は標本が粗いので不確かさを見る
+    rng = np.random.default_rng(0)
+    seeds = np.sort(d["seed"].unique())
+    base_nm = lv[lv["tau"] == 0.0].groupby("seed")["need_met_share"].mean()
+    e_all = dv.groupby(["tau", "seed", "focal", "delta"]).agg(EG=("G_need", "mean")).reset_index()
+    e_all["r"] = e_all["EG"] / e_all["delta"]
+    bs = []
+    for tau, g in e_all.groupby("tau"):
+        nm = lv[lv["tau"] == tau].groupby("seed")["need_met_share"].mean()
+        by_seed = {sd: gg for sd, gg in g.groupby("seed")}
+        q, mn, dr = [], [], []
+        for _ in range(2000):
+            sel = rng.choice(seeds, len(seeds))
+            gg = pd.concat([by_seed[x] for x in sel])
+            q.append(gg["r"].quantile(0.95)); mn.append(gg["EG"].mean()); dr.append(np.mean([base_nm[x] - nm[x] for x in sel]))
+        bs.append({"τ": tau, "95分位 下": np.percentile(q, 2.5), "95分位 上": np.percentile(q, 97.5), "平均E[G] 下": np.percentile(mn, 2.5), "平均E[G] 上": np.percentile(mn, 97.5),
+                   "落ち幅 下": np.percentile(dr, 2.5), "落ち幅 上": np.percentile(dr, 97.5)})
     ok = t[(t["τ"] > 0) & (t["(a) 95分位≤0.5"] == "はい") & (t["(b) 落ち幅≤0.05"] == "はい")]
     verdict = ("支持（τ=" + ", ".join(f"{v:g}" for v in ok["τ"]) + "）") if len(ok) else "外れ（どの τ でも (a)(b) の両方は満たさない）"
-    return f"**H6-2 の判定：{verdict}**\n\n" + md(t)
+    return f"**H6-2 の判定：{verdict}**\n\n" + md(t) + "\n\n**（post hoc）seed 単位のブートストラップ 95% 区間**\n\n" + md(pd.DataFrame(bs))
 
 
 def main() -> None:
