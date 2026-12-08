@@ -519,7 +519,7 @@ G-11 の考察（得が閾値の近くの少数に塊で出る。閾値をなだ
 - 補助（予想は立てない）：予算ありでの最大の得の、自分の需要の最大と最小の差に対する比。上界の式の手がかりを探す。
 
 ### H-3. 結果（手順2。シミュレーション結果。事実とも考察とも別の節）
-実行：`python -m sim.need_budget_game --out research/stage2-liars/results/H-budget/game.csv`（コミット 12b のあと、CSV の commit 列。seed 0、各条件 2000 例）、判定表 `--summarize`（`results/H-budget/summary-budget.md`）。
+実行：`python -m sim.need_budget_game --out research/stage2-liars/results/H-budget/game.csv`（コミット f6218d7、seed 0、各条件 2000 例）、判定表 `--summarize`（`results/H-budget/summary-budget.md`）。
 - 予算あり（Σd̂=1、一律）で、得をする偏差を持つ人がいる例の割合：n=2・K=2 で 0.494、他の全条件で 1.000。予算なしは全条件で 1.000。
 - 一人の最大の得の平均、予算あり／なしの比：0.16（n=2・K=2）〜0.86（n=2・K=5）。半分以下は 12 条件のうち 3 条件（n=2・K=2、n=3・K=2、n=10・K=3）。
 - 他の人の損の平均の比：0.17〜0.68。半分以下は 12 条件のうち 9 条件。

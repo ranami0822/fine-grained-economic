@@ -4,7 +4,7 @@ import itertools
 import numpy as np
 import pytest
 
-from sim.need_budget_game import allocate, best_deviation, deviation_declaration, truthful, utilities
+from sim.need_budget_game import ROUTINE, allocate, best_deviation, deviation_declaration, truthful, utilities
 
 
 def _grid_best_gain(d, dhat, i, budget, G):
@@ -81,3 +81,44 @@ def test_harm_is_recomputed_independently():
     dev = dh.copy(); dev[2] = 1.0
     u1 = utilities(d, allocate(dev))
     assert r["harm"] == pytest.approx(np.delete(u0 - u1, 2).sum())
+
+
+# ---- plan.md H-5：ルーティンの予算（Σd̂ = 本人の真の需要の総量） ----
+
+def _grid_best_gain_total(d, dhat, i, total, G):
+    n, K = d.shape
+    u0 = utilities(d, allocate(dhat))[i]
+    best = 0.0
+    for p in itertools.product(range(G + 1), repeat=K):
+        if sum(p) != G:
+            continue
+        x = np.array(p, dtype=float) / G * total
+        dev = dhat.copy(); dev[i] = x
+        best = max(best, utilities(d, allocate(dev))[i] - u0)
+    return best
+
+
+def test_routine_budget_honest_allocation_equals_no_budget_truth():
+    rng = np.random.default_rng(5)
+    d = rng.uniform(size=(5, 3))
+    assert np.array_equal(allocate(truthful(d, ROUTINE)), allocate(truthful(d, 0)))
+
+
+def test_routine_budget_exact_gain_matches_fine_grid():
+    rng = np.random.default_rng(9)
+    hits = 0
+    for _ in range(30):
+        d = rng.uniform(size=(2, 2))
+        dh = truthful(d, ROUTINE)
+        for i in range(2):
+            exact = best_deviation(d, dh, i, ROUTINE)["gain"]
+            grid = _grid_best_gain_total(d, dh, i, d[i].sum(), 400)
+            assert grid <= exact + 1e-9
+            hits += int(abs(grid - exact) < 1e-12)
+    assert hits >= 50
+
+
+def test_routine_budget_cannot_exceed_own_total():
+    d = np.array([[0.3, 0.3], [0.9, 0.9]])   # 総量 0.6 の人は、相手（0.9）にどちらの種類でも勝てない
+    r = best_deviation(d, truthful(d, ROUTINE), 0, ROUTINE)
+    assert r["gain"] == 0.0

@@ -35,33 +35,46 @@ def utilities(d: np.ndarray, winners: np.ndarray) -> np.ndarray:
     return u
 
 
-def truthful(d: np.ndarray, budget: bool) -> np.ndarray:
-    return d / d.sum(axis=1, keepdims=True) if budget else d.copy()
+# 予算の形：0＝予算なし、1＝一律（Σd̂=1）、2＝ルーティン（Σd̂ = 本人の真の需要の総量。plan.md H-5、理想の場合）
+NONE, EQUAL, ROUTINE = 0, 1, 2
 
 
-def deviation_declaration(m: np.ndarray, S: tuple[int, ...], budget: bool) -> np.ndarray:
-    """S の種類を取り、S の外では勝たない申告。予算ありでは Σ = 1（残りを S に均等に足す）。"""
+def totals(d: np.ndarray, mode: int) -> np.ndarray | None:
+    if mode == NONE:
+        return None
+    return np.ones(d.shape[0]) if mode == EQUAL else d.sum(axis=1)
+
+
+def truthful(d: np.ndarray, budget: int) -> np.ndarray:
+    """budget は 0/1/2（False/True も可：False=なし、True=一律）。ルーティンの真実は d そのもの（総量が一致）。"""
+    return d / d.sum(axis=1, keepdims=True) if int(budget) == EQUAL else d.copy()
+
+
+def deviation_declaration(m: np.ndarray, S: tuple[int, ...], budget, total: float = 1.0) -> np.ndarray:
+    """S の種類を取り、S の外では勝たない申告。予算ありでは Σ = total（残りを S に均等に足す）。"""
     K = len(m)
     x = np.zeros(K)
-    if not budget:
+    if not int(budget):
         x[list(S)] = 1.0
         return x
     idx = list(S)
     x[idx] = m[idx] + ETA
-    x[idx] += (1.0 - x[idx].sum()) / len(idx)
+    x[idx] += (total - x[idx].sum()) / len(idx)
     return x
 
 
-def best_deviation(d: np.ndarray, dhat: np.ndarray, i: int, budget: bool) -> dict:
+def best_deviation(d: np.ndarray, dhat: np.ndarray, i: int, budget) -> dict:
     """他の人が dhat のとき、買い手 i の最大の得（厳密）と、その偏差で他の人が失う真の需要の充足（差し引き）。"""
     n, K = d.shape
     others = np.delete(np.arange(n), i)
     m = dhat[others].max(axis=0)
+    tot = totals(d, int(budget))
+    B = 1.0 if tot is None else float(tot[i])
     u0 = utilities(d, allocate(dhat))
     best_v, best_S = -1.0, None
     for r in range(1, K + 1):
         for S in itertools.combinations(range(K), r):
-            if budget and m[list(S)].sum() + len(S) * ETA >= 1.0:
+            if int(budget) and m[list(S)].sum() + len(S) * ETA >= B:
                 continue
             v = float(d[i, list(S)].sum())
             if v > best_v:
@@ -70,7 +83,7 @@ def best_deviation(d: np.ndarray, dhat: np.ndarray, i: int, budget: bool) -> dic
     if best_S is None or gain <= 1e-12:
         return {"gain": 0.0, "harm": 0.0, "S": ()}
     dev = dhat.copy()
-    dev[i] = deviation_declaration(m, best_S, budget)
+    dev[i] = deviation_declaration(m, best_S, budget, B)
     w1 = allocate(dev)
     assert set(np.flatnonzero(w1 == i)) == set(best_S)   # 申告どおり S だけを取る
     u1 = utilities(d, w1)
@@ -80,7 +93,7 @@ def best_deviation(d: np.ndarray, dhat: np.ndarray, i: int, budget: bool) -> dic
 
 def instance_rows(d: np.ndarray, n: int, K: int, inst: int) -> list[dict]:
     rows = []
-    for budget in (False, True):
+    for budget in (NONE, EQUAL, ROUTINE):
         dh = truthful(d, budget)
         u = utilities(d, allocate(dh))
         devs = [best_deviation(d, dh, i, budget) for i in range(n)]
@@ -129,7 +142,7 @@ def summarize(path: Path) -> str:
     rows = []
     for (n, K), g in d.groupby(["n", "K"]):
         r = {"n": n, "K": K}
-        for b, lab in ((0, "なし"), (1, "あり")):
+        for b, lab in ((0, "なし"), (1, "あり"), (2, "ルーティン")):
             gb = g[g["budget"] == b]
             per_inst = gb.groupby("inst")
             r[f"得をする人がいる例の割合（予算{lab}）"] = float((per_inst["gain"].max() > 1e-12).mean())
@@ -139,6 +152,10 @@ def summarize(path: Path) -> str:
         r["得の比（あり/なし）"] = r["最大の得の平均（あり）"] / r["最大の得の平均（なし）"]
         r["損の比（あり/なし）"] = r["他の人の損の平均（あり）"] / r["他の人の損の平均（なし）"]
         r["正直な合計の低下"] = 1.0 - r["正直な合計（あり）"] / r["正直な合計（なし）"]
+        if "最大の得の平均（ルーティン）" in r:
+            r["得の比（ルーティン/なし）"] = r["最大の得の平均（ルーティン）"] / r["最大の得の平均（なし）"]
+            r["損の比（ルーティン/なし）"] = r["他の人の損の平均（ルーティン）"] / r["他の人の損の平均（なし）"]
+            r["正直な合計の低下（ルーティン）"] = 1.0 - r["正直な合計（ルーティン）"] / r["正直な合計（なし）"]
         gb = g[(g["budget"] == 1) & (g["gain"] > 1e-12)]
         r["得/（需要の最大−最小）の最大（あり）"] = float(gb["gain_over_spread"].max()) if len(gb) else np.nan
         rows.append(r)
@@ -148,6 +165,10 @@ def summarize(path: Path) -> str:
          f"**H8-2**：{'支持' if (t['得の比（あり/なし）'] <= 0.5).all() else '外れ'}（比の最大 {t['得の比（あり/なし）'].max():.3f}）",
          f"**H8-3**：{'支持' if (t['損の比（あり/なし）'] <= 0.5).all() else '外れ'}（比の最大 {t['損の比（あり/なし）'].max():.3f}）",
          f"**H8-4**：{'支持' if (t['正直な合計の低下'] <= 0.10).all() else '外れ'}（低下の最大 {t['正直な合計の低下'].max():.3f}）"]
+    if "得の比（ルーティン/なし）" in t:
+        ok = (t["得の比（ルーティン/なし）"] <= 0.5).all() and (t["損の比（ルーティン/なし）"] <= 0.5).all()
+        v.append(f"**H8-5**：{'支持' if ok else '外れ'}（得の比の最大 {t['得の比（ルーティン/なし）'].max():.3f}、損の比の最大 {t['損の比（ルーティン/なし）'].max():.3f}、"
+                 f"正直なときの低下の最大 {t['正直な合計の低下（ルーティン）'].max():.3g}）")
     cols = list(t.columns)
     out = ["| " + " | ".join(cols) + " |", "|" + "---|" * len(cols)]
     for _, r in t.iterrows():
