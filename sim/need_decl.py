@@ -40,6 +40,7 @@ OBS_STREAM = 24
 CAL_STREAM = 25
 NOISE_STREAM = 26
 FOCAL_STREAM = 27
+TAU_STREAM = 28   # plan.md G-12 M2：配り先を決める前の雑音（推し量りの源のときだけ）
 
 D_MIN = 0.01  # 申告・推し量りの需要度の下限（d ∈ (0, 1]）
 LABEL_CUTS = tuple(float(x) for x in beta.ppf([1 / 3, 2 / 3], 2.0, 2.0))  # ラベル（三分位）の境目
@@ -53,11 +54,14 @@ class DeclScenario:
     sigma_behav: float = 0.3  # 行動の指標 b = d + σ_b z
     n_cal: int = 200          # 較正用の標本の人数
     n_bands: int = 4          # 資産の区分の数（候補 B）
+    tau: float = 0.0          # 配り先を決める前に、推し量った需要度へ足す雑音の幅（M2。0 なら従来どおり）
 
     def __post_init__(self):
         bad = []
         if self.sigma_d < 0 or self.sigma_A < 0 or self.sigma_label < 0 or self.sigma_behav < 0:
             bad.append("σ は 0 以上")
+        if self.tau < 0:
+            bad.append("tau は 0 以上")
         if self.n_cal < 10:
             bad.append("n_cal は 10 以上")
         if self.n_bands < 2:
@@ -172,8 +176,9 @@ def infer_need(ctx: Context, use_behav: bool, shift: np.ndarray | None = None) -
 
 def declared_world(world: NeedWorld, sc: NeedScenario, dsc: DeclScenario, form: Form, ctx: Context,
                    a: np.ndarray | None = None, q: np.ndarray | None = None,
-                   shift: np.ndarray | None = None) -> NeedWorld:
-    """買い手が申告した世界。a：資産を a 倍に縮めて申告、q：需要度を d̂ + q(1 − d̂) に上げて申告。
+                   shift: np.ndarray | None = None, eps: np.ndarray | None = None) -> NeedWorld:
+    """買い手が申告した世界。eps は雑音の引き（標準正規、買い手ごと）。dsc.tau>0 かつ推し量りの源（infer_*）のときだけ
+    d̂ ← clip(d̂ + τ·eps, D_MIN, 1)。申告の源（declared・truth）には足さない。a：資産を a 倍に縮めて申告、q：需要度を d̂ + q(1 − d̂) に上げて申告。
     q は need_source が declared のときだけ、shift は infer_both のときだけ効く（その出どころを本人が動かせるのは
     それだけ）。flat の価格では資産は使わない（Â = A のまま）。"""
     n = world.n_buyers
@@ -189,6 +194,8 @@ def declared_world(world: NeedWorld, sc: NeedScenario, dsc: DeclScenario, form: 
         dh = infer_need(ctx, False)
     else:
         dh = infer_need(ctx, True, shift)
+    if src in ("infer_label", "infer_both") and eps is not None and dsc.tau > 0:
+        dh = np.clip(dh + dsc.tau * np.asarray(eps, dtype=float), D_MIN, 1.0)
     if form.price_form == "asset":
         Ah = world.A * a * np.exp(dsc.sigma_A * ctx.zA) if src != "truth" else world.A * a
     elif form.price_form in ("band", "band_low"):
@@ -223,11 +230,11 @@ def flat_solver(world: NeedWorld, dhat: np.ndarray) -> NeedResult:
 
 
 def solve_form(world: NeedWorld, sc: NeedScenario, dsc: DeclScenario, seed: int, form: Form, ctx: Context,
-               a=None, q=None, shift=None) -> NeedResult:
+               a=None, q=None, shift=None, eps=None) -> NeedResult:
     """申告した世界の上で仕組みを動かす。結果（誰が・いくら）は真の世界で評価する。collect は "cost" だけ。"""
     if sc.collect != "cost":
         raise ValueError('need_decl は collect="cost" だけ扱う')
-    dw = declared_world(world, sc, dsc, form, ctx, a, q, shift)
+    dw = declared_world(world, sc, dsc, form, ctx, a, q, shift, eps)
     if form.price_form == "flat":
         return flat_solver(world, dw.d)
     return need_solver(dw, sc, seed)
@@ -325,7 +332,8 @@ def _worldfields(p: dict) -> tuple[NeedScenario, DeclScenario]:
                       need_asset_corr=p.get("rho", 0.0), price_eta=p.get("price_eta", 1.0),
                       cap_frac=p.get("cap_frac", 0.3))
     dsc = DeclScenario(sigma_d=p.get("sigma_d", 0.0), sigma_A=p.get("sigma_A", 0.0),
-                       sigma_label=p.get("sigma_label", 0.3), sigma_behav=p.get("sigma_behav", 0.3))
+                       sigma_label=p.get("sigma_label", 0.3), sigma_behav=p.get("sigma_behav", 0.3),
+                       tau=p.get("tau", 0.0))
     return sc, dsc
 
 
@@ -453,6 +461,96 @@ def _x10_task(args) -> list[dict]:
     return rows
 
 
+FORM_I = Form("infer_both", "asset")
+
+
+def min_shift_to_win(world: NeedWorld, sc: NeedScenario, dsc: DeclScenario, seed: int, ctx: Context, i: int,
+                     tol: float = 0.01, hi: float = 1.0) -> dict:
+    """plan.md G-12 M1：基準で受け取れない買い手 i が、行動を δ だけずらして受け取れる最小の δ（二分法。δ について
+    受け取りは単調と仮定。その検査として δ=0.5 を直接解いて照らす）。δ=hi でも受け取れなければ reachable=0。"""
+    n = world.n_buyers
+    f = world.fit_matrix()
+
+    def solve(dl: float) -> NeedResult:
+        sh = np.zeros(n)
+        sh[i] = dl
+        return solve_form(world, sc, dsc, seed, FORM_I, ctx, shift=sh)
+
+    res_hi = solve(hi)
+    n_solves = 1
+    win05 = int(solve(0.5).assign[i] >= 0)
+    n_solves += 1
+    if res_hi.assign[i] < 0:
+        return {"reachable": 0, "delta_flip": float("nan"), "G_need_flip": float("nan"), "win_at_0.5": win05,
+                "consistent": int(win05 == 0), "n_solves": n_solves}
+    lo, up, res_up = 0.0, hi, res_hi
+    while up - lo > tol:
+        mid = 0.5 * (lo + up)
+        r = solve(mid)
+        n_solves += 1
+        if r.assign[i] >= 0:
+            up, res_up = mid, r
+        else:
+            lo = mid
+    _, nd = buyer_outcomes(world, res_up, f)
+    return {"reachable": 1, "delta_flip": float(up), "G_need_flip": float(nd[i]), "win_at_0.5": win05,
+            "consistent": int(win05 == int(up <= 0.5 + tol)), "n_solves": n_solves}
+
+
+def _m1_task(args) -> list[dict]:
+    """M1：基準で受け取れない買い手（候補 I）が受け取れるようになる最小の δ。偏差者は受け取れない人から 8 人。"""
+    p, seed = args
+    sc, dsc = _worldfields(p)
+    world = make_need_world(sc, seed)
+    ctx = make_context(world, sc, dsc, seed)
+    res0 = solve_form(world, sc, dsc, seed, FORM_I, ctx)
+    lose = np.flatnonzero(res0.assign < 0)
+    rng = np.random.default_rng([seed, FOCAL_STREAM, 1])
+    pick = rng.choice(lose, size=min(8, len(lose)), replace=False) if len(lose) else np.array([], dtype=int)
+    qa = np.searchsorted(np.quantile(world.A, [0.25, 0.5, 0.75]), world.A, side="right")
+    rows = []
+    for i in pick:
+        rows.append({**p, "seed": seed, "focal": int(i), "asset_quartile": int(qa[i]) + 1, "A": float(world.A[i]),
+                     "d": float(world.d[i]), "n_losers": int(len(lose)),
+                     **min_shift_to_win(world, sc, dsc, seed, ctx, int(i))})
+    return rows
+
+
+M2_DELTAS = (0.1, 0.3, 0.5)
+
+
+def _m2_task(args) -> list[dict]:
+    """M2：推し量った需要度に幅 τ の雑音を足す配り方（候補 I）。同じ雑音の引き k の下で、基準と偏差を対にして比べる。
+    水準の行は、嘘が無いときの need_met（正直な買い手の損）。偏差者は資産四分位ごとに 1 人（pick_focal(per_quartile=1)）。
+    τ=0 は決定的なので K=1。"""
+    p, seed = args
+    sc, dsc = _worldfields(p)
+    world = make_need_world(sc, seed)
+    ctx = make_context(world, sc, dsc, seed)
+    f = world.fit_matrix()
+    n = world.n_buyers
+    K = 1 if dsc.tau == 0 else int(p.get("K", 10))
+    focal = pick_focal(world, seed, per_quartile=1)
+    qa = np.searchsorted(np.quantile(world.A, [0.25, 0.5, 0.75]), world.A, side="right")
+    rows = []
+    for k in range(K):
+        eps = np.random.default_rng([seed, TAU_STREAM, k]).standard_normal(n)
+        res0 = solve_form(world, sc, dsc, seed, FORM_I, ctx, eps=eps)
+        _, nd0 = buyer_outcomes(world, res0, f)
+        rows.append({**p, "kind": "level", "seed": seed, "k": k, **evaluate(world, sc, res0, seed)})
+        for i in focal:
+            for dl in M2_DELTAS:
+                sh = np.zeros(n)
+                sh[i] = dl
+                res1 = solve_form(world, sc, dsc, seed, FORM_I, ctx, shift=sh, eps=eps)
+                _, nd1 = buyer_outcomes(world, res1, f)
+                rows.append({**p, "kind": "dev", "seed": seed, "k": k, "focal": int(i), "asset_quartile": int(qa[i]) + 1,
+                             "delta": dl, "won_ref": int(res0.assign[i] >= 0), "won_dev": int(res1.assign[i] >= 0),
+                             "G_need": float(nd1[i] - nd0[i]),
+                             "other_need_loss": float(np.maximum(0.0, np.delete(nd0 - nd1, i)).sum())})
+    return rows
+
+
 def predicted_asset_lie_price(dw_ref: NeedWorld, sc: NeedScenario, res_ref: NeedResult, i: int, a: float) -> float:
     """plan.md F-3 の P1：配り先が変わらず、価格が払える上限に頭打ちにならないときの、買い手 i が資産を a 倍に
     申告したときの価格。p_i(a) = R·ω_i(a) / (ω_i(a) + Σ_{k≠i} ω_k)、ω_k = Â_k^η (1 − d̂_k + ε)（受け取る人 k）。
@@ -536,6 +634,8 @@ EXPERIMENTS = {
     # post hoc（x6 の結果を見たあとに追加）：κ=0.3 では η≠1 で頭打ち無しの行が 0 だったため、上限を緩めて閉形式を確かめる
     "x6k": (_x6_task, lambda: _conds({"n_buyers": 60, "rho": 0.0, "cap_frac": 1.0}, {"price_eta": [0.0, 0.5, 1.0, 2.0]})),
     "x10": (_x10_task, lambda: _conds({"rho": 0.0}, {"n_buyers": [60, 180]})),
+    "m1": (_m1_task, lambda: _conds({"rho": 0.0}, {"n_buyers": [180]})),
+    "m2": (_m2_task, lambda: _conds({"rho": 0.0, "n_buyers": 180, "K": 6}, {"tau": [0.0, 0.05, 0.1, 0.2]})),
     "x4post": (_x4post_task, lambda: _conds({}, {"n_buyers": [60, 180], "rho": [0.0, -0.5]})),
     "x5": (_x5_task, lambda: _conds({"rho": 0.0}, {"n_buyers": [60, 180]})),
 }

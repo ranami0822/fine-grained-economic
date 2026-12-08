@@ -1,4 +1,6 @@
 """段階2 本流（sim/need_decl.py）のテスト。仮説と判断：research/stage2-liars/plan.md の E。"""
+from dataclasses import replace
+
 import numpy as np
 import pytest
 
@@ -6,7 +8,7 @@ from sim.need import NeedScenario, allocate, make_need_world, need_solver
 from sim.need_decl import (A_LIES, FORM_A, FORM_B, FORM_B_LOW, FORM_C, FORM_TRUTH, D_MIN,
                            DeclScenario, Form, Observables, buyer_outcomes, declared_world, deviation_rows,
                            draw_need_asset, evaluate, flat_solver, infer_need, make_calibration, make_context,
-                           pick_focal, predicted_asset_lie_price, solve_form)
+                           pick_focal, predicted_asset_lie_price, solve_form, min_shift_to_win)
 
 SC = NeedScenario(n_buyers=30, n_sellers=20)
 DSC = DeclScenario()
@@ -377,3 +379,56 @@ def test_other_need_loss_matches_independent_recomputation():
         a1 = w.d[k] * f[k, r1.assign[k]] if r1.assign[k] >= 0 else 0.0
         loss += max(0.0, a0 - a1)
     assert row["other_need_loss"] == pytest.approx(loss, abs=1e-12)
+
+
+# ---- plan.md G-12：M1（最小の δ）・M2（雑音つき配り方） ----
+
+def _scarce():
+    sc = NeedScenario(n_buyers=40, n_sellers=20)
+    w = make_need_world(sc, 3)
+    return sc, w
+
+
+def test_tau_zero_or_no_eps_leaves_declared_need_unchanged():
+    sc, w = _scarce()
+    ctx = make_context(w, sc, DSC, 3)
+    eps = np.random.default_rng(0).standard_normal(w.n_buyers)
+    base = declared_world(w, sc, DSC, Form("infer_both", "asset"), ctx).d
+    assert np.array_equal(declared_world(w, sc, DSC, Form("infer_both", "asset"), ctx, eps=eps).d, base)  # tau=0
+    noisy = replace(DSC, tau=0.2)
+    assert np.array_equal(declared_world(w, sc, noisy, Form("infer_both", "asset"), ctx).d, base)         # eps なし
+
+
+def test_tau_noise_applies_only_to_inferred_need():
+    sc, w = _scarce()
+    noisy = replace(DSC, tau=0.2)
+    ctx = make_context(w, sc, noisy, 3)
+    eps = np.random.default_rng(0).standard_normal(w.n_buyers)
+    for form in (Form("infer_both", "asset"), Form("infer_label", "asset")):
+        a = declared_world(w, sc, noisy, form, ctx).d
+        b = declared_world(w, sc, noisy, form, ctx, eps=eps).d
+        assert not np.array_equal(a, b)
+        assert np.all(b >= D_MIN) and np.all(b <= 1.0)
+    for form in (FORM_A, FORM_TRUTH):  # 申告の源・真の値には足さない
+        assert np.array_equal(declared_world(w, sc, noisy, form, ctx).d, declared_world(w, sc, noisy, form, ctx, eps=eps).d)
+
+
+def test_min_shift_is_the_boundary_of_winning():
+    sc, w = _scarce()
+    ctx = make_context(w, sc, DSC, 3)
+    form = Form("infer_both", "asset")
+    res0 = solve_form(w, sc, DSC, 3, form, ctx)
+    losers = np.flatnonzero(res0.assign < 0)
+    assert len(losers) >= 3  # 品が足りない世界
+    checked = 0
+    for i in losers[:6]:
+        r = min_shift_to_win(w, sc, DSC, 3, ctx, int(i), tol=0.01)
+        if not r["reachable"]:
+            continue
+        sh = np.zeros(w.n_buyers); sh[i] = r["delta_flip"]
+        assert solve_form(w, sc, DSC, 3, form, ctx, shift=sh).assign[i] >= 0               # その δ では受け取る
+        sh[i] = max(0.0, r["delta_flip"] - 0.02)
+        assert solve_form(w, sc, DSC, 3, form, ctx, shift=sh).assign[i] < 0                # 少し小さいと受け取れない
+        assert r["delta_flip"] > 0 and r["G_need_flip"] > 0
+        checked += 1
+    assert checked >= 2
