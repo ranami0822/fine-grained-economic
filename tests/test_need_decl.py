@@ -340,3 +340,40 @@ def test_eta_zero_asset_lie_still_changes_price_through_the_cap_channel():
     plan.md F の H4-4 は「頭打ちが無いとき」に限る、という範囲を固定するテスト。"""
     moved = [(p0, p1) for same, capped, p0, p1 in _eta0_pairs() if same and capped and abs(p1 - p0) > 1e-9]
     assert len(moved) >= 5
+
+
+# ---- plan.md G-7：他の買い手の需要の損失 ----
+
+def test_other_need_columns_zero_for_control_and_consistent_with_total_need():
+    sc = NeedScenario(n_buyers=40, n_sellers=20)  # 品が足りない
+    w = make_need_world(sc, 1)
+    ctx = make_context(w, sc, DSC, 1)
+    focal = pick_focal(w, 1)
+    rows = deviation_rows(w, sc, DSC, 1, FORM_A, ctx, focal, [(1.0, 0.0, 0.0), (1.0, 1.0, 0.0)])
+    ctrl = [r for r in rows if r["q"] == 0.0]
+    lie = [r for r in rows if r["q"] == 1.0]
+    assert all(r["other_need_loss"] == 0.0 and r["other_need_net"] == 0.0 for r in ctrl)
+    assert all(r["other_need_loss"] >= -1e-12 for r in lie)
+    assert all(r["other_need_loss"] + 1e-12 >= -r["other_need_net"] for r in lie)  # 損失 ≥ −(差し引き)
+    # 非空虚：品が足りない世界の需要度の嘘で、誰かの需要が失われる行がある
+    assert any(r["other_need_loss"] > 1e-9 for r in lie)
+
+
+def test_other_need_loss_matches_independent_recomputation():
+    sc = NeedScenario(n_buyers=40, n_sellers=20)
+    w = make_need_world(sc, 2)
+    ctx = make_context(w, sc, DSC, 2)
+    f = w.fit_matrix()
+    r0 = solve_form(w, sc, DSC, 2, FORM_A, ctx)
+    i = int(pick_focal(w, 2)[0])
+    q = np.zeros(w.n_buyers); q[i] = 1.0
+    r1 = solve_form(w, sc, DSC, 2, FORM_A, ctx, np.ones(w.n_buyers), q, None)
+    row = deviation_rows(w, sc, DSC, 2, FORM_A, ctx, np.array([i]), [(1.0, 1.0, 0.0)])[0]
+    loss = 0.0
+    for k in range(w.n_buyers):
+        if k == i:
+            continue
+        a0 = w.d[k] * f[k, r0.assign[k]] if r0.assign[k] >= 0 else 0.0
+        a1 = w.d[k] * f[k, r1.assign[k]] if r1.assign[k] >= 0 else 0.0
+        loss += max(0.0, a0 - a1)
+    assert row["other_need_loss"] == pytest.approx(loss, abs=1e-12)

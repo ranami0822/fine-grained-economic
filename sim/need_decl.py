@@ -303,6 +303,9 @@ def deviation_rows(world: NeedWorld, sc: NeedScenario, dsc: DeclScenario, seed: 
                 "need_ref": float(nd0[i]), "need_dev": float(nd1[i]),
                 "G_w": float(w1[i] - w0[i]), "G_need": float(nd1[i] - nd0[i]),
                 "harm_others": float((w1[others] - w0[others]).sum()),
+                # plan.md G-7：他の買い手の需要の充足の変化（真の d·f。豊かさでは見えない被害）
+                "other_need_loss": float(np.maximum(0.0, nd0[others] - nd1[others]).sum()),
+                "other_need_net": float((nd1[others] - nd0[others]).sum()),
                 "n_changed": int((res1.assign != res0.assign).sum()),
                 "status_ref": str(res0.info.get("milp_status", "")), "status_dev": str(res1.info.get("milp_status", "")),
             })
@@ -431,6 +434,25 @@ def _x5_task(args) -> list[dict]:
     return rows
 
 
+X10_LIES_A = [(1.0, 0.0, 0.0), (1.0, 0.5, 0.0), (1.0, 1.0, 0.0)]   # 先頭は対照（嘘なし）
+X10_LIES_I = [(1.0, 0.0, 0.0), (1.0, 0.0, 0.5)]
+
+
+def _x10_task(args) -> list[dict]:
+    """X10（plan.md G-7）：嘘で配り先が変わったときの、他の買い手の需要の損失。
+    候補 A の需要度の嘘（q）と、候補 I の行動のずらし（δ=0.5）。基準は全員が真実。"""
+    p, seed = args
+    sc, dsc = _worldfields(p)
+    world = make_need_world(sc, seed)
+    ctx = make_context(world, sc, dsc, seed)
+    focal = pick_focal(world, seed)
+    rows = []
+    for name, form, lies in (("A", FORM_A, X10_LIES_A), ("I", Form("infer_both", "asset"), X10_LIES_I)):
+        for r in deviation_rows(world, sc, dsc, seed, form, ctx, focal, lies):
+            rows.append({**p, "candidate": name, **r})
+    return rows
+
+
 def predicted_asset_lie_price(dw_ref: NeedWorld, sc: NeedScenario, res_ref: NeedResult, i: int, a: float) -> float:
     """plan.md F-3 の P1：配り先が変わらず、価格が払える上限に頭打ちにならないときの、買い手 i が資産を a 倍に
     申告したときの価格。p_i(a) = R·ω_i(a) / (ω_i(a) + Σ_{k≠i} ω_k)、ω_k = Â_k^η (1 − d̂_k + ε)（受け取る人 k）。
@@ -513,6 +535,7 @@ EXPERIMENTS = {
         _conds({"n_buyers": 180, "rho": 0.0, "levels_only": 1}, {"price_eta": [0.0, 0.5, 1.0, 2.0]}))),
     # post hoc（x6 の結果を見たあとに追加）：κ=0.3 では η≠1 で頭打ち無しの行が 0 だったため、上限を緩めて閉形式を確かめる
     "x6k": (_x6_task, lambda: _conds({"n_buyers": 60, "rho": 0.0, "cap_frac": 1.0}, {"price_eta": [0.0, 0.5, 1.0, 2.0]})),
+    "x10": (_x10_task, lambda: _conds({"rho": 0.0}, {"n_buyers": [60, 180]})),
     "x4post": (_x4post_task, lambda: _conds({}, {"n_buyers": [60, 180], "rho": [0.0, -0.5]})),
     "x5": (_x5_task, lambda: _conds({"rho": 0.0}, {"n_buyers": [60, 180]})),
 }
