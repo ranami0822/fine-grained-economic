@@ -163,12 +163,54 @@ def m2(d: pd.DataFrame) -> str:
     return f"**H6-2 の判定：{verdict}**\n\n" + md(t) + "\n\n**（post hoc）seed 単位のブートストラップ 95% 区間**\n\n" + md(pd.DataFrame(bs))
 
 
+def h7(d: pd.DataFrame) -> str:
+    """plan.md G-16。H7-1：一期だけのずらしの最小 δ の中央値（届かない人は ∞）が λ=0 比 1.5 倍（λ=0.5）・2.5 倍（λ=0.75）以上。
+    H7-2：続けるずらし（δ=0.5）の E[G_need] が λ=0.75 で λ=0 の 0.7 倍以上。H7-3：需要が急に上がった正直な買い手の受け取り割合が
+    λ=0 比 0.9 倍以下（λ=0.5）・0.8 倍以下（λ=0.75）。"""
+    lams = sorted(d["lam"].unique())
+    lv = d[d["kind"] == "level"]
+    lvl = lv.groupby("lam").agg(β=("beta", "mean"), 推し量りの誤差=("rmse_both", "mean"), need_met=("need_met_share", "mean")).reset_index()
+    p1 = d[d["kind"] == "p1"].copy()
+    p1["dm"] = p1["delta_flip"].replace([np.inf], np.inf)
+    r1 = []
+    for lam, g in p1.groupby("lam"):
+        r1.append({"λ": lam, "人数": len(g), "届かない割合": float((g["reachable"] == 0).mean()), "最小 δ の中央値（届かない=∞）": float(np.median(g["delta_flip"].fillna(np.inf))),
+                   "届く人だけの中央値": float(g.loc[g["reachable"] == 1, "delta_flip"].median())})
+    t1 = pd.DataFrame(r1)
+    m0 = float(t1.loc[t1["λ"] == 0, "最小 δ の中央値（届かない=∞）"].iloc[0])
+    t1["λ=0 比"] = t1["最小 δ の中央値（届かない=∞）"] / m0
+    def v1(lam, thr):
+        r = t1[t1["λ"] == lam].iloc[0]
+        return "支持" if (r["λ=0 比"] >= thr or r["届かない割合"] >= 0.5) else "外れ"
+    p2 = d[(d["kind"] == "p2") & (d["delta"] == 0.5)]
+    g2 = {lam: seed_ci(g, "G_need") for lam, g in p2.groupby("lam")}
+    r2 = [{"λ": lam, "平均 E[G_need]（δ=0.5）": g2[lam][0], "95%下": g2[lam][1], "上": g2[lam][2], "λ=0 比": g2[lam][0] / g2[0.0][0]} for lam in lams]
+    p2all = d[d["kind"] == "p2"].groupby(["lam", "delta"])["G_need"].mean().unstack().reset_index()
+    p3 = d[d["kind"] == "p3"]
+    r3 = []
+    for lam, g in p3.groupby("lam"):
+        r3.append({"λ": lam, "人数": len(g), "最終期に受け取れた割合": float(g["won_spike"].mean()), "需要の充足の平均": float(g["need_spike"].mean()),
+                   "上がる前に受け取れていた割合": float(g["won_ref"].mean())})
+    t3 = pd.DataFrame(r3)
+    w0 = float(t3.loc[t3["λ"] == 0, "最終期に受け取れた割合"].iloc[0])
+    t3["λ=0 比"] = t3["最終期に受け取れた割合"] / w0
+    def v3(lam, thr):
+        return "支持" if float(t3.loc[t3["λ"] == lam, "λ=0 比"].iloc[0]) <= thr else "外れ"
+    def v2():
+        return "支持" if g2[0.75][0] / g2[0.0][0] >= 0.7 else "外れ"
+    judge = (f"**H7-1**：λ=0.5 は{v1(0.5, 1.5)}、λ=0.75 は{v1(0.75, 2.5)}。**H7-2**：{v2()}（λ=0.75 の比 {g2[0.75][0] / g2[0.0][0]:.3g}）。"
+             f"**H7-3**：λ=0.5 は{v3(0.5, 0.9)}、λ=0.75 は{v3(0.75, 0.8)}。")
+    return (judge + "\n\n水準（正直なとき）\n\n" + md(lvl) + "\n\n**P1 一期だけのずらし**\n\n" + md(t1) + "\n\n**P2 続けるずらし（δ=0.5）**\n\n" + md(pd.DataFrame(r2)) +
+            "\n\nδ 別の平均 G_need\n\n" + md(p2all) + "\n\n**P3 需要が急に上がる正直な買い手**\n\n" + md(t3))
+
+
 def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--x5", default="")
     ap.add_argument("--x10", default="")
     ap.add_argument("--m1", default="")
     ap.add_argument("--m2", default="")
+    ap.add_argument("--h7", default="")
     ap.add_argument("--out", default="research/stage2-liars/results/G-need")
     a = ap.parse_args()
     parts = ["# G（X9・X10）の集計表"]
@@ -181,6 +223,8 @@ def main() -> None:
         parts.append("## M1 閾値を越えるのに要る最小の δ\n\n" + m1(pd.read_csv(a.m1)))
     if a.m2:
         parts.append("## M2 雑音つきの配り方\n\n" + m2(pd.read_csv(a.m2)))
+    if a.h7:
+        parts.append("## H7 履歴（複数期）\n\n" + h7(pd.read_csv(a.h7)))
     text = "\n\n".join(parts) + "\n"
     os.makedirs(a.out, exist_ok=True)
     with open(os.path.join(a.out, "summary-tables.md"), "w", encoding="utf-8") as f:
