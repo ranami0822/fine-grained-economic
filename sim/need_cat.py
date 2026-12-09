@@ -275,6 +275,67 @@ def run_j2(seeds: list[int]) -> list[dict]:
     return rows
 
 
+TOKCAL_STREAM = 45
+
+
+def calibrate_token_shift(sc: CatScenario, seed: int, coef: np.ndarray) -> tuple[float, float]:
+    """plan.md J-2b：較正標本（乱数列 45、N_CAL 人 × K）で、真の需要が最大のカテゴリの d − d̂ の平均 β_top と、
+    それ以外のカテゴリの平均 β_non。トークンを「ここがいちばん要る」という信号とみなしたときの条件つき期待値。"""
+    rng = np.random.default_rng([seed, TOKCAL_STREAM])
+    b, d = _true_need(rng, N_CAL, sc.n_cat, sc)
+    z = rng.standard_normal(size=(2, N_CAL, sc.n_cat))
+    dh = np.clip(coef[0] + coef[1] * (b + sc.sigma * z[0]) + coef[2] * (b + sc.sigma * z[1]), D_MIN, 1.0)
+    top = np.zeros_like(d, dtype=bool)
+    top[np.arange(N_CAL), d.argmax(axis=1)] = True
+    r = d - dh
+    return float(r[top].mean()), float(r[~top].mean())
+
+
+def boosted_shift(dhat: np.ndarray, t: np.ndarray, b_top: float, b_non: float) -> np.ndarray:
+    """トークンを使う人（t の和 > 0）だけ、t のカテゴリに b_top、他のカテゴリに b_non を足す（t は 0/1 の集中）。"""
+    users = t.sum(axis=1) > 0
+    return np.clip(dhat + t * b_top + (1.0 - t) * users[:, None] * b_non, D_MIN, 1.0)
+
+
+def declared_raw(world: CatWorld, sc: CatScenario, seed: int) -> np.ndarray:
+    """J1b：較正しない申告 clip(d + σ·z, 0.05, 1)。z は観測の乱数列 41 の一つ目（ラベルと同じ z）。"""
+    z = np.random.default_rng([seed, OBS_STREAM]).standard_normal(size=(2,) + world.d.shape)
+    return np.clip(world.d + sc.sigma * z[0], D_MIN, 1.0)
+
+
+def run_j2b(seeds: list[int]) -> list[dict]:
+    rows = []
+    for K, s_, sigma, p in itertools.product(J1_K, J1_S, SIGMAS, SPIKES):
+        sc = CatScenario(n_cat=K, scarcity=s_, sigma=sigma, p_spike=p)
+        for sd in seeds:
+            w = make_world(sc, sd)
+            coef, s_res = calibrate_with_resid(sc, sd)
+            dhat = infer(w, coef)
+            bt, bn = calibrate_token_shift(sc, sd, coef)
+            t = tokens(w, "concentrate")
+            opt = metric_optima(w)
+            base = {"exp": "j2b", "n_buyers": sc.n_buyers, "K": K, "s": s_, "sigma": sigma, "p_spike": p,
+                    "seed": sd, "s_res": s_res, "b_top": bt, "b_non": bn}
+            for name, need, beta in (("infer_only", dhat, 0.0), ("concentrate", boosted(dhat, t, J_BETA), J_BETA),
+                                     ("concentrate_c1.5", boosted(dhat, t, 1.5 * s_res), 1.5 * s_res),
+                                     ("concentrate_cal", boosted_shift(dhat, t, bt, bn), bt)):
+                m = metrics(w, allocate(w, need))
+                rows.append({**base, "strategy": name, "beta": beta,
+                             **{f"share_{k}": m[k] / opt[k] for k in ("m1", "m2", "m3")}})
+    for sigma in J1_SIGMA_SWEEP:
+        sc = CatScenario(sigma=sigma, p_spike=0.2)
+        for sd in seeds:
+            w = make_world(sc, sd)
+            opt = metric_optima(w)
+            base = {"exp": "j1b", "n_buyers": sc.n_buyers, "K": 4, "s": 0.3, "sigma": sigma, "p_spike": 0.2, "seed": sd}
+            for name, a in (("fcfs", fcfs(w, sd)), ("infer_only", allocate(w, infer(w, calibrate(sc, sd)))),
+                            ("declared_raw", allocate(w, declared_raw(w, sc, sd)))):
+                m = metrics(w, a)
+                rows.append({**base, "strategy": name, "beta": 0.0,
+                             **{f"share_{k}": m[k] / opt[k] for k in ("m1", "m2", "m3")}})
+    return rows
+
+
 def summarize_j(d, by: list[str]):
     """J の表：share_m1〜m3 の平均と、同じ seed・条件の推し量りだけとの差（m1、ポイント）と 95% t 区間。"""
     import pandas as pd
@@ -324,8 +385,25 @@ def main(argv=None):
     ap.add_argument("--out")
     ap.add_argument("--summarize")
     ap.add_argument("--md")
-    ap.add_argument("--exp", default="i", choices=["i", "j1", "j2"])
+    ap.add_argument("--exp", default="i", choices=["i", "j1", "j2", "j2b"])
     a = ap.parse_args(argv)
+    if a.summarize and a.exp == "j2b":
+        import pandas as pd
+        d = pd.read_csv(a.summarize)
+        t = summarize_j(d[d["exp"] == "j2b"], ["K", "s", "sigma", "p_spike"])
+        pv = t[t["strategy"] != "infer_only"].pivot_table(index=["K", "s", "sigma", "p_spike"], columns="strategy",
+                                                          values="diff_pt").reset_index()
+        agg = t[t["strategy"] != "infer_only"].groupby("strategy")["diff_pt"].agg(["mean", "min"]).reset_index()
+        sw = summarize_j(d[d["exp"] == "j1b"], ["sigma"]).pivot_table(index="sigma", columns="strategy",
+                                                                       values="m1").reset_index()
+        text = (f"# plan.md J-2b：上乗せの較正と、生の申告の境目\n\nコマンド：`python -m sim.need_cat --exp j2b --summarize {a.summarize}"
+                + (f" --md {a.md}" if a.md else "") + "`\n\n## J2b：集中の差（m1、推し量りだけとの差、ポイント。36 条件）\n\n" + _md(pv)
+                + "\n\n## J2b：36 条件の平均と最小\n\n" + _md(agg)
+                + "\n\n## J1b：生の申告（較正なし）の m1（K=4・s=0.3・急 0.2）\n\n" + _md(sw) + "\n")
+        if a.md:
+            Path(a.md).write_text(text, encoding="utf-8")
+        print(text)
+        return
     if a.summarize and a.exp in ("j1", "j2"):
         import pandas as pd
         d = pd.read_csv(a.summarize)
@@ -360,7 +438,7 @@ def main(argv=None):
         print(text)
         return
     import csv, subprocess
-    rows = {"i": run, "j1": run_j1, "j2": run_j2}[a.exp](list(range(a.seeds)))
+    rows = {"i": run, "j1": run_j1, "j2": run_j2, "j2b": run_j2b}[a.exp](list(range(a.seeds)))
     commit = subprocess.run(["git", "rev-parse", "HEAD"], capture_output=True, text=True).stdout.strip()
     Path(a.out).parent.mkdir(parents=True, exist_ok=True)
     with open(a.out, "w", newline="", encoding="utf-8") as fh:

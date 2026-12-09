@@ -105,3 +105,25 @@ def test_resid_calibration_matches_plain_coefficients_and_grows_with_noise():
     c1, s1 = calibrate_with_resid(CatScenario(sigma=0.3), 7)
     _, s0 = calibrate_with_resid(CatScenario(sigma=0.1, p_spike=0.0), 7)
     assert np.allclose(c0, c1) and s0 < s1
+
+
+def test_token_shift_calibration_signs_and_application():
+    from sim.need_cat import boosted_shift, calibrate_token_shift
+    sc = CatScenario(sigma=0.3, p_spike=0.2)
+    coef = calibrate(sc, 8)
+    bt, bn = calibrate_token_shift(sc, 8, coef)
+    assert bt > 0 > bn   # いちばん要るカテゴリは推し量りが低く出て、他は高く出る（選び出しの効果）
+    w = make_world(sc, 8)
+    dh = infer(w, coef)
+    t = tokens(w, "concentrate")
+    t[:10] = 0   # 使わない人は変わらない
+    out = boosted_shift(dh, t, bt, bn)
+    assert np.allclose(out[:10], dh[:10])
+    assert (out[10:][t[10:] == 1] >= dh[10:][t[10:] == 1]).all()
+
+
+def test_declared_raw_equals_truth_without_noise():
+    from sim.need_cat import declared_raw
+    sc = CatScenario(sigma=0.0)
+    w = make_world(sc, 9)
+    assert np.allclose(declared_raw(w, sc, 9), np.clip(w.d, 0.05, 1))
