@@ -90,3 +90,12 @@
 | R65 | 申告の嘘と監査確率・罰の古典 | Income tax evasion: a theoretical analysis — Allingham, Sandmo（1972） | verified（2026-12-07） | 未読 | 10.1016/0047-2727(72)90010-2 |
 | R66 | 申告が分類・割当を動かす場合の戦略的な振る舞い | Strategic Classification — Hardt, Megiddo, Papadimitriou, Wootters（2016） | verified（2026-12-07） | 未読 | 10.1145/2840728.2840730 |
 | R67 | 申告に依る累進の古典（申告の誘因の枠） | An Exploration in the Theory of Optimum Income Taxation — Mirrlees（1971） | verified（2026-12-07） | 未読 | 10.2307/2296779 |
+
+### 需要トークン・人工通貨の文献候補（2026-12-09、`stage2-liars/discussion-2026-12-09.md` で記憶から挙げたもの）
+reference-lookup で照合しようとしたが、照合サービスが混んでいて応答が無かった（429・時間切れ）。**実在は未確認**。本文では使わない。
+| # | この研究での用途（候補） | 題名・著者・年（記憶から） | 実在確認 | 読了 |
+|---|---|---|---|---|
+| R68 | 人工通貨による擬似市場の割当 | The Efficient Allocation of Individuals to Positions — Hylland, Zeckhauser（1979） | 未確認 | 未読 |
+| R69 | 等しい予算からの近似的な競争均衡 | The Combinatorial Assignment Problem: Approximate Competitive Equilibrium from Equal Incomes — Budish（2011） | 未確認 | 未読 |
+| R70 | 申告の束ね（回数の上限） | Overcoming Incentive Constraints by Linking Decisions — Jackson, Sonnenschein（2007） | 未確認 | 未読 |
+| — | カルマ型のトークン | 題名・著者を特定していない | 未確認 | 未読 |
