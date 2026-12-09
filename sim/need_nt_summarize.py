@@ -67,6 +67,32 @@ def summarize(d: pd.DataFrame) -> pd.DataFrame:
     return pd.DataFrame(rows)
 
 
+MATCH_KEYS = ["n_buyers", "seed", "focal", "need_source", "q", "delta"]
+OUTCOME = ["won_ref", "won_dev", "need_ref", "need_dev"]
+
+
+def compare(old: pd.DataFrame, new: pd.DataFrame) -> pd.DataFrame:
+    """H-14：price_need=True（old）と False（new）の同じ行の比べ。H14-3 は受け取り（won・need）の一致、
+    H14-1 は同じものを受け取った行の |Δp| の平均の比（new / old）。old の重複行（x10 と x5 の δ=0.5）は落とす。"""
+    old = add_cols(old[old["price_form"] == "asset"]).drop_duplicates(subset=MATCH_KEYS)
+    new = add_cols(new[new["price_form"] == "asset"])
+    m = old.merge(new, on=MATCH_KEYS, suffixes=("_old", "_new"))
+    m = m[m["is_lie_new"]]
+    rows = []
+    for key, g in m.groupby(["n_buyers", "need_source", "q", "delta"]):
+        same = np.ones(len(g), dtype=bool)
+        for c in OUTCOME:
+            same &= np.isclose(g[f"{c}_old"], g[f"{c}_new"], atol=1e-9)
+        bo = g[g["same_need_old"] & (g["won_ref_old"] == 1) & (g["won_dev_old"] == 1)]
+        bn = g[g["same_need_new"] & (g["won_ref_new"] == 1) & (g["won_dev_new"] == 1)]
+        mo, mn = float(bo["dp_old"].abs().mean()), float(bn["dp_new"].abs().mean())
+        rows.append({**dict(zip(["n_buyers", "need_source", "q", "delta"], key)), "n_matched": len(g),
+                     "share_outcome_same": float(same.mean()),
+                     "mean_abs_dp_bothwon_old": mo, "mean_abs_dp_bothwon_new": mn,
+                     "ratio_new_old": mn / mo if mo > 0 else np.nan})
+    return pd.DataFrame(rows)
+
+
 def md(df: pd.DataFrame) -> str:
     cols = list(df.columns)
     out = ["| " + " | ".join(cols) + " |", "|" + "---|" * len(cols)]
@@ -79,6 +105,8 @@ def main(argv=None):
     ap = argparse.ArgumentParser()
     ap.add_argument("--file", action="append", required=True)
     ap.add_argument("--out", required=True)
+    ap.add_argument("--name", default="summary-nt", help="出力のファイル名（拡張子なし）")
+    ap.add_argument("--old", action="append", default=[], help="H-14 の比べ：price_need=True の csv（複数可）")
     a = ap.parse_args(argv)
     parts = []
     for f in a.file:
@@ -89,12 +117,17 @@ def main(argv=None):
         parts.append(x)
     s = summarize(pd.concat(parts, ignore_index=True))
     os.makedirs(a.out, exist_ok=True)
-    s.to_csv(os.path.join(a.out, "summary-nt.csv"), index=False)
-    with open(os.path.join(a.out, "summary-nt.md"), "w", encoding="utf-8") as fh:
-        fh.write("# H-10 Y1：転売できない場合の得（集計し直し）\n\n")
-        fh.write("コマンド：`python -m sim.need_nt_summarize " + " ".join(f"--file {f}" for f in a.file) + f" --out {a.out}`\n\n")
-        fh.write(md(s) + "\n")
-    print(md(s))
+    s.to_csv(os.path.join(a.out, f"{a.name}.csv"), index=False)
+    cmd = ("python -m sim.need_nt_summarize " + " ".join(f"--file {f}" for f in a.file)
+           + "".join(f" --old {f}" for f in a.old) + f" --out {a.out} --name {a.name}")
+    text = "# H-10 Y1 / H-14 Y1b：転売できない場合の得（集計）\n\n" + f"コマンド：`{cmd}`\n\n" + md(s) + "\n"
+    if a.old:
+        c = compare(pd.concat([pd.read_csv(f) for f in a.old], ignore_index=True), pd.concat(parts, ignore_index=True))
+        c.to_csv(os.path.join(a.out, f"{a.name}-compare.csv"), index=False)
+        text += "\n## H-14 の比べ（old：price_need=True、new：この実行）\n\n" + md(c) + "\n"
+    with open(os.path.join(a.out, f"{a.name}.md"), "w", encoding="utf-8") as fh:
+        fh.write(text)
+    print(text)
 
 
 if __name__ == "__main__":

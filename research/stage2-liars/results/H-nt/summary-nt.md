@@ -1,6 +1,6 @@
-# H-10 Y1：転売できない場合の得（集計し直し）
+# H-10 Y1 / H-14 Y1b：転売できない場合の得（集計）
 
-コマンド：`python -m sim.need_nt_summarize --file research/stage2-liars/results/G-need/x10.csv --file research/stage2-liars/results/E-main/x5.csv --out research/stage2-liars/results/H-nt`
+コマンド：`python -m sim.need_nt_summarize --file research/stage2-liars/results/G-need/x10.csv --file research/stage2-liars/results/E-main/x5.csv --out research/stage2-liars/results/H-nt --name summary-nt`
 
 | source_file | need_source | price_form | n_buyers | q | delta | n | v_ref | share_Gw_pos | n_sameN | share_sameN_dp_neg | n_bothwon_sameN | share_bothwon_dp_neg | n_newwin | median_vstar | share_Gnt0_pos | share_Gntref_pos | mean_Gw | mean_Gnt_ref | mean_dp_sameN |
 |---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
