@@ -432,3 +432,37 @@ def test_min_shift_is_the_boundary_of_winning():
         assert r["delta_flip"] > 0 and r["G_need_flip"] > 0
         checked += 1
     assert checked >= 2
+
+
+# ---- plan.md H-14：価格から需要度を外す（price_need=False） ----
+
+def test_price_weights_ignore_need_when_price_need_false():
+    from sim.need import price_weights
+    sc = replace(SC, price_need=False)
+    w = make_need_world(sc, 0)
+    w2 = replace(w, d=np.clip(w.d + 0.3, 0, 1))
+    assert np.allclose(price_weights(w, sc), price_weights(w2, sc))
+    assert not np.allclose(price_weights(w, SC), price_weights(w2, SC))
+
+
+@pytest.mark.parametrize("seed", range(4))
+def test_need_lie_keeps_price_when_allocation_unchanged_and_price_need_false(seed):
+    """配り先が全員で変わらないなら、需要度の嘘で値段は動かない（ω に d̂ が無く、R も同じ）。
+    price_need=True では同じ嘘で値段が下がる行がある（対照。テストが空振りでないことの確認）。"""
+    checked, lowered_with_need = 0, 0
+    for price_need in (False, True):
+        sc = replace(SC, price_need=price_need)
+        w, ctx = _setup(seed, sc)
+        focal = pick_focal(w, seed)
+        rows = deviation_rows(w, sc, DSC, seed, FORM_I_TEST, ctx, focal, [(1.0, 0.0, 0.3)])
+        for r in rows:
+            if r["n_changed"] == 0 and r["won_ref"] == 1:
+                if price_need:
+                    lowered_with_need += r["price_dev"] < r["price_ref"] - 1e-12
+                else:
+                    checked += 1
+                    assert abs(r["price_dev"] - r["price_ref"]) < 1e-9
+    assert checked > 0 and lowered_with_need > 0
+
+
+FORM_I_TEST = Form("infer_both", "asset")

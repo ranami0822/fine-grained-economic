@@ -330,7 +330,7 @@ def _conds(base: dict, axes: dict) -> list[dict]:
 def _worldfields(p: dict) -> tuple[NeedScenario, DeclScenario]:
     sc = NeedScenario(n_buyers=p.get("n_buyers", 60), n_sellers=p.get("n_sellers", 60),
                       need_asset_corr=p.get("rho", 0.0), price_eta=p.get("price_eta", 1.0),
-                      cap_frac=p.get("cap_frac", 0.3))
+                      cap_frac=p.get("cap_frac", 0.3), price_need=bool(p.get("price_need", True)))
     dsc = DeclScenario(sigma_d=p.get("sigma_d", 0.0), sigma_A=p.get("sigma_A", 0.0),
                        sigma_label=p.get("sigma_label", 0.3), sigma_behav=p.get("sigma_behav", 0.3),
                        tau=p.get("tau", 0.0))
@@ -464,6 +464,21 @@ def _x10_task(args) -> list[dict]:
 FORM_I = Form("infer_both", "asset")
 
 
+def _y1b_task(args) -> list[dict]:
+    """Y1b（plan.md H-14）：価格の重みから需要度を外したとき（price_need=False）の、需要度の嘘の得。
+    x10 の候補 A の申告 q と、x5 の候補 I の行動のずらし δ。基準は全員が真実。"""
+    p, seed = args
+    sc, dsc = _worldfields(p)
+    world = make_need_world(sc, seed)
+    ctx = make_context(world, sc, dsc, seed)
+    focal = pick_focal(world, seed)
+    rows = []
+    for name, form, lies in (("A", FORM_A, X10_LIES_A), ("I", FORM_I, SHIFT_LIES)):
+        for r in deviation_rows(world, sc, dsc, seed, form, ctx, focal, lies):
+            rows.append({**p, "candidate": name, **r})
+    return rows
+
+
 def min_shift_to_win(world: NeedWorld, sc: NeedScenario, dsc: DeclScenario, seed: int, ctx: Context, i: int,
                      tol: float = 0.01, hi: float = 1.0) -> dict:
     """plan.md G-12 M1：基準で受け取れない買い手 i が、行動を δ だけずらして受け取れる最小の δ（二分法。δ について
@@ -556,7 +571,9 @@ def predicted_asset_lie_price(dw_ref: NeedWorld, sc: NeedScenario, res_ref: Need
     申告したときの価格。p_i(a) = R·ω_i(a) / (ω_i(a) + Σ_{k≠i} ω_k)、ω_k = Â_k^η (1 − d̂_k + ε)（受け取る人 k）。
     dw_ref は基準の申告の世界。中央値は ω に共通の因子で、比に入ると消える（導出）。"""
     win = res_ref.assign >= 0
-    om = (dw_ref.A ** sc.price_eta) * (1.0 - dw_ref.d + sc.price_eps)
+    om = dw_ref.A ** sc.price_eta
+    if sc.price_need:
+        om = om * (1.0 - dw_ref.d + sc.price_eps)
     om_i = (a ** sc.price_eta) * om[i]
     rest = float(om[win].sum() - om[i])
     return float(res_ref.price[win].sum() * om_i / (om_i + rest))
@@ -638,6 +655,7 @@ EXPERIMENTS = {
     "m2": (_m2_task, lambda: _conds({"rho": 0.0, "n_buyers": 180, "K": 6}, {"tau": [0.0, 0.05, 0.1, 0.2]})),
     "x4post": (_x4post_task, lambda: _conds({}, {"n_buyers": [60, 180], "rho": [0.0, -0.5]})),
     "x5": (_x5_task, lambda: _conds({"rho": 0.0}, {"n_buyers": [60, 180]})),
+    "y1b": (_y1b_task, lambda: _conds({"rho": 0.0, "price_need": 0}, {"n_buyers": [60, 180]})),
 }
 
 

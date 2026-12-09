@@ -590,7 +590,7 @@ G-11 の考察（得が閾値の近くの少数に塊で出る。閾値をなだ
 - H10-1 が外れれば：値引きの道は小さいので、ため込み（複数期、受け取りと消費の区別）の模型に進む（Y2。仮説はその前に書く）。
 
 ### H-11. 結果（Y1。シミュレーション結果の集計し直し。事実とも考察とも別の節）
-- 入力：`results/G-need/x10.csv`（commit 28a05d9）、`results/E-main/x5.csv`（commit 5c4af0e）。seed 0〜19、focal は資産の四分位ごとに 2 人、ρ=0、η=1、cap_frac=0.3、ε=0.05。集計：`python -m sim.need_nt_summarize --file research/stage2-liars/results/G-need/x10.csv --file research/stage2-liars/results/E-main/x5.csv --out research/stage2-liars/results/H-nt`（集計の道具は commit aacdd2d の次のコミットで追加）。表の全体は `results/H-nt/summary-nt.md`。
+- 入力：`results/G-need/x10.csv`（commit 28a05d9）、`results/E-main/x5.csv`（commit 5c4af0e）。seed 0〜19、focal は資産の四分位ごとに 2 人、ρ=0、η=1、cap_frac=0.3、ε=0.05。集計：`python -m sim.need_nt_summarize --file research/stage2-liars/results/G-need/x10.csv --file research/stage2-liars/results/E-main/x5.csv --out research/stage2-liars/results/H-nt`（集計の道具 `sim/need_nt_summarize.py` は commit 3a6b353 で追加）。表の全体は `results/H-nt/summary-nt.md`。
 - x10 の推し量り δ=0.5（価格 asset）の 320 行は、x5 の同じ条件の行と G_w が完全に一致した（最大差 0）。同じ実験の重複として読む。
 - **同じものを受け取った行（両方で受け取り、ΔN=0）で Δp<0 の割合**：価格 asset では 0.988〜1.000（申告 q=0.5・1、推し量り δ=0.1〜0.5、n=60・180 のすべて）。価格 band では 0.905〜1.000。その行の Δp の平均は δ=0.1 で −0.010〜−0.014、δ=0.5 で −0.068〜−0.077、申告 q=1 で −0.23〜−0.24。
 - 集計の定義の注意：仮説の文は「同じものを受け取った行」だが、最初の集計では ΔN=0 に「両方で受け取れなかった行」（Δp=0）が混ざり、n=180 で割合が 0.57〜0.78 に下がっていた。上の値は文の定義（両方で受け取った行）に絞ったもの。両方の列を表に残した。

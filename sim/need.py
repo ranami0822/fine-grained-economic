@@ -60,6 +60,7 @@ class NeedScenario:
     # システムの金額（§3.2）
     price_eta: float = 1.0        # η
     price_eps: float = 0.05       # ε
+    price_need: bool = True       # False：ω から需要度の項 (1 − d + ε) を外す（plan.md H-14。資産だけの累進）
     collect: str = "cost"         # "cost" か "target"
     # 比べる相手（§3.4）
     markup: float = 0.2
@@ -245,8 +246,10 @@ def allocate_info(world: NeedWorld, funding: bool = True) -> tuple[np.ndarray, d
 # ---- §3.2 金額 ----
 
 def price_weights(world: NeedWorld, sc: NeedScenario) -> np.ndarray:
-    """ω_i = (A_i / 資産の中央値)^η × (1 − d_i + ε)。中央値は世界の買い手全員の資産。"""
-    return (world.A / np.median(world.A)) ** sc.price_eta * (1.0 - world.d + sc.price_eps)
+    """ω_i = (A_i / 資産の中央値)^η × (1 − d_i + ε)。中央値は世界の買い手全員の資産。
+    price_need=False のときは需要度の項を外し ω_i = (A_i / 資産の中央値)^η（plan.md H-14）。"""
+    w = (world.A / np.median(world.A)) ** sc.price_eta
+    return w * (1.0 - world.d + sc.price_eps) if sc.price_need else w
 
 
 def progressive_prices(cap: np.ndarray, omega: np.ndarray, R: float) -> np.ndarray:
