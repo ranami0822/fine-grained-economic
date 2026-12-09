@@ -79,6 +79,16 @@ def calibrate(sc: CatScenario, seed: int) -> np.ndarray:
     return coef
 
 
+def calibrate_with_resid(sc: CatScenario, seed: int) -> tuple[np.ndarray, float]:
+    """calibrate と同じ較正標本で、係数と残差の標準偏差 s_res（推し量りの誤差の大きさ。plan.md J-2）。"""
+    rng = np.random.default_rng([seed, CAL_STREAM])
+    b, d = _true_need(rng, N_CAL, 1, sc)
+    z = rng.standard_normal(size=(2, N_CAL, 1))
+    X = np.column_stack([np.ones(N_CAL), (b + sc.sigma * z[0]).ravel(), (b + sc.sigma * z[1]).ravel()])
+    coef, *_ = np.linalg.lstsq(X, d.ravel(), rcond=None)
+    return coef, float(np.std(d.ravel() - X @ coef))
+
+
 def infer(world: CatWorld, coef: np.ndarray) -> np.ndarray:
     return np.clip(coef[0] + coef[1] * world.label + coef[2] * world.behav, D_MIN, 1.0)
 
@@ -101,14 +111,15 @@ def boosted(dhat: np.ndarray, t: np.ndarray, beta: float) -> np.ndarray:
     return np.minimum(1.0, dhat + beta * t)
 
 
-def allocate(world: CatWorld, need: np.ndarray) -> np.ndarray:
-    """カテゴリごとに Σ need_ik·f_ij を最大にする割当。返り値 (n, K)：受け取る売り手の番号（無ければ −1）。"""
+def allocate(world: CatWorld, need: np.ndarray, use_fit: bool = True) -> np.ndarray:
+    """カテゴリごとに Σ need_ik·f_ij を最大にする割当（use_fit=False なら Σ need_ik）。
+    返り値 (n, K)：受け取る売り手の番号（無ければ −1）。"""
     n, K = need.shape
     out = np.full((n, K), -1, dtype=int)
     for k in range(K):
         sel = np.flatnonzero(world.seller_cat == k)
         cols = np.repeat(sel, world.units[sel])
-        W = need[:, [k]] * world.f[:, cols]
+        W = need[:, [k]] * (world.f[:, cols] if use_fit else np.ones((n, len(cols))))
         r, c = linear_sum_assignment(-W)
         out[r, k] = cols[c]
     return out
@@ -133,6 +144,31 @@ def fcfs(world: CatWorld, seed: int) -> np.ndarray:
                 out[i, k] = j
                 left[j] -= 1
     return out
+
+
+def metrics(world: CatWorld, assign: np.ndarray) -> dict:
+    """m1 = Σ d·f、m2 = Σ d（受け取った分。合い具合を数えない）、m3 = Σ √d·f（plan.md J-1）。"""
+    i, k = np.nonzero(assign >= 0)
+    d, f = world.d[i, k], world.f[i, assign[i, k]]
+    return {"m1": float((d * f).sum()), "m2": float(d.sum()), "m3": float((np.sqrt(d) * f).sum())}
+
+
+def metric_optima(world: CatWorld) -> dict:
+    return {"m1": metrics(world, allocate(world, world.d))["m1"],
+            "m2": metrics(world, allocate(world, world.d, use_fit=False))["m2"],
+            "m3": metrics(world, allocate(world, np.sqrt(world.d)))["m3"]}
+
+
+MIX_STREAM = 44
+
+
+def mixed_tokens(world: CatWorld, seed: int, phi: float) -> np.ndarray:
+    """集中する人の割合 φ（乱数列 44 の並べ替えの先頭。φ について入れ子）、残りはトークンを使わない。"""
+    n = world.d.shape[0]
+    t = tokens(world, "concentrate")
+    use = np.zeros(n, dtype=bool)
+    use[np.random.default_rng([seed, MIX_STREAM]).permutation(n)[: int(round(phi * n))]] = True
+    return t * use[:, None]
 
 
 BETAS = (0.1, 0.3, 0.5)
@@ -162,6 +198,100 @@ def run(seeds: list[int]) -> list[dict]:
         for s in seeds:
             rows += run_one(sc, s)
     return rows
+
+
+J1_K, J1_S, J1_N = (2, 4, 8), (0.1, 0.3, 0.6), (60, 240)
+J1_PHI = (0.25, 0.5, 0.75)
+J1_SIGMA_SWEEP = (0.1, 0.3, 0.6, 1.0, 1.5, 2.0, 3.0)
+J2_C = (1.0, 1.5, 2.0)
+J_BETA = 0.3
+
+
+def _rows_for(sc: CatScenario, seed: int, exp: str, strategies: list[tuple[str, float, np.ndarray | None]],
+              w: CatWorld, dhat: np.ndarray, opt: dict, extra: dict) -> list[dict]:
+    base = {"exp": exp, "n_buyers": sc.n_buyers, "K": sc.n_cat, "s": sc.scarcity, "sigma": sc.sigma,
+            "p_spike": sc.p_spike, "seed": seed, **extra}
+    out = []
+    for name, beta, t in strategies:
+        if name == "fcfs":
+            a = fcfs(w, seed)
+        elif t is None:
+            a = allocate(w, dhat)
+        else:
+            a = allocate(w, boosted(dhat, t, beta))
+        m = metrics(w, a)
+        out.append({**base, "strategy": name, "beta": beta,
+                    **{f"share_{k}": m[k] / opt[k] for k in ("m1", "m2", "m3")}})
+    return out
+
+
+def run_j1_one(sc: CatScenario, seed: int, mix: bool) -> list[dict]:
+    w = make_world(sc, seed)
+    dhat = infer(w, calibrate(sc, seed))
+    opt = metric_optima(w)
+    st = [("fcfs", 0.0, None), ("infer_only", 0.0, None),
+          ("honest", J_BETA, tokens(w, "honest")), ("concentrate", J_BETA, tokens(w, "concentrate"))]
+    if mix:
+        st += [(f"mix{phi}", J_BETA, mixed_tokens(w, seed, phi)) for phi in J1_PHI]
+    return _rows_for(sc, seed, "j1", st, w, dhat, opt, {})
+
+
+def run_j1(seeds: list[int]) -> list[dict]:
+    rows = []
+    for K, s_, sigma, p in itertools.product(J1_K, J1_S, SIGMAS, SPIKES):
+        sc = CatScenario(n_cat=K, scarcity=s_, sigma=sigma, p_spike=p)
+        mix = K == 4 and s_ == 0.3
+        for sd in seeds:
+            rows += run_j1_one(sc, sd, mix)
+    for n, sigma, p in itertools.product(J1_N, SIGMAS, SPIKES):
+        sc = CatScenario(n_buyers=n, sigma=sigma, p_spike=p)
+        for sd in seeds:
+            rows += run_j1_one(sc, sd, False)
+    for sigma in J1_SIGMA_SWEEP:
+        sc = CatScenario(sigma=sigma, p_spike=0.2)
+        for sd in seeds:
+            w = make_world(sc, sd)
+            dhat = infer(w, calibrate(sc, sd))
+            st = [("fcfs", 0.0, None), ("infer_only", 0.0, None), ("concentrate", J_BETA, tokens(w, "concentrate"))]
+            rows += _rows_for(sc, sd, "j1_sigma", st, w, dhat, metric_optima(w), {})
+    return rows
+
+
+def run_j2(seeds: list[int]) -> list[dict]:
+    rows = []
+    for sigma, p in itertools.product(SIGMAS, SPIKES):
+        sc = CatScenario(sigma=sigma, p_spike=p)
+        for sd in seeds:
+            w = make_world(sc, sd)
+            coef, s_res = calibrate_with_resid(sc, sd)
+            dhat = infer(w, coef)
+            opt = metric_optima(w)
+            st = [("infer_only", 0.0, None), ("concentrate", J_BETA, tokens(w, "concentrate")),
+                  ("honest", J_BETA, tokens(w, "honest"))]
+            for c in J2_C:
+                st += [(f"concentrate_c{c}", c * s_res, tokens(w, "concentrate")),
+                       (f"honest_c{c}", c * s_res, tokens(w, "honest"))]
+            rows += _rows_for(sc, sd, "j2", st, w, dhat, opt, {"s_res": s_res})
+    return rows
+
+
+def summarize_j(d, by: list[str]):
+    """J の表：share_m1〜m3 の平均と、同じ seed・条件の推し量りだけとの差（m1、ポイント）と 95% t 区間。"""
+    import pandas as pd
+    from scipy import stats
+    keys = [c for c in ["exp", "n_buyers", "K", "s", "sigma", "p_spike"] if c in d.columns]
+    io = d[d["strategy"] == "infer_only"][keys + ["seed", "share_m1"]].rename(columns={"share_m1": "io"})
+    x = d.merge(io, on=keys + ["seed"])
+    x["diff_pt"] = 100 * (x["share_m1"] - x["io"])
+    out = []
+    for key, g in x.groupby(by + ["strategy"]):
+        m = g["diff_pt"].to_numpy()
+        h = float(stats.t.ppf(0.975, len(m) - 1) * m.std(ddof=1) / np.sqrt(len(m))) if len(m) > 1 and m.std() > 0 else 0.0
+        out.append({**dict(zip(by + ["strategy"], key if isinstance(key, tuple) else (key,))), "n": len(g),
+                    "m1": float(g["share_m1"].mean()), "m2": float(g["share_m2"].mean()),
+                    "m3": float(g["share_m3"].mean()), "diff_pt": float(m.mean()), "ci95": h,
+                    "beta": float(g["beta"].mean())})
+    return pd.DataFrame(out)
 
 
 def summarize(d):
@@ -194,7 +324,31 @@ def main(argv=None):
     ap.add_argument("--out")
     ap.add_argument("--summarize")
     ap.add_argument("--md")
+    ap.add_argument("--exp", default="i", choices=["i", "j1", "j2"])
     a = ap.parse_args(argv)
+    if a.summarize and a.exp in ("j1", "j2"):
+        import pandas as pd
+        d = pd.read_csv(a.summarize)
+        parts = []
+        if a.exp == "j1":
+            for exp, by, title in (("j1", ["K", "s", "sigma", "p_spike"], "K・s の軸（n=120）"),
+                                   ("j1", ["n_buyers", "sigma", "p_spike"], "n の軸（K=4・s=0.3）"),
+                                   ("j1_sigma", ["sigma"], "雑音の境目（K=4・s=0.3・急 0.2）")):
+                x = d[d["exp"] == exp]
+                if by[0] == "K":
+                    x = x[x["n_buyers"] == 120]
+                if by[0] == "n_buyers":
+                    x = x[(x["K"] == 4) & (x["s"] == 0.3)]
+                parts.append(f"## {title}\n\n" + _md(summarize_j(x, by)))
+        else:
+            parts.append("## J2（K=4・s=0.3・n=120）\n\n" + _md(summarize_j(d, ["sigma", "p_spike"])))
+        text = (f"# plan.md J：{a.exp}\n\nコマンド：`python -m sim.need_cat --exp {a.exp} --summarize {a.summarize}"
+                + (f" --md {a.md}" if a.md else "") + "`\n\nm1〜m3 は各物差しでの最適に対する割合の平均。diff_pt は m1 での推し量りだけとの差（ポイント）、ci95 は seed の 95% t 区間の半幅。beta は使った上乗せの上限の平均。\n\n"
+                + "\n\n".join(parts) + "\n")
+        if a.md:
+            Path(a.md).write_text(text, encoding="utf-8")
+        print(text)
+        return
     if a.summarize:
         import pandas as pd
         t = summarize(pd.read_csv(a.summarize))
@@ -206,11 +360,14 @@ def main(argv=None):
         print(text)
         return
     import csv, subprocess
-    rows = run(list(range(a.seeds)))
+    rows = {"i": run, "j1": run_j1, "j2": run_j2}[a.exp](list(range(a.seeds)))
     commit = subprocess.run(["git", "rev-parse", "HEAD"], capture_output=True, text=True).stdout.strip()
     Path(a.out).parent.mkdir(parents=True, exist_ok=True)
     with open(a.out, "w", newline="", encoding="utf-8") as fh:
-        wr = csv.DictWriter(fh, fieldnames=list(rows[0]) + ["commit"])
+        cols = []
+        for r in rows:
+            cols += [k for k in r if k not in cols]
+        wr = csv.DictWriter(fh, fieldnames=cols + ["commit"], restval="")
         wr.writeheader()
         wr.writerows({**r, "commit": commit} for r in rows)
 

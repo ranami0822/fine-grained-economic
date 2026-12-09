@@ -73,3 +73,35 @@ def test_fcfs_is_feasible():
     a = fcfs(w, 4)
     used = np.bincount(a[a >= 0], minlength=len(w.units))
     assert (used <= w.units).all()
+
+
+def test_metric_optima_bound_all_strategies_and_m2_ignores_fit():
+    from sim.need_cat import metric_optima, metrics, run_j1_one
+    sc = CatScenario()
+    rows = run_j1_one(sc, 5, mix=True)
+    for r in rows:
+        for m in ("share_m1", "share_m2", "share_m3"):
+            assert r[m] <= 1 + 1e-9
+    w = make_world(sc, 5)
+    a = allocate(w, w.d, use_fit=False)
+    # m2 の最適：各カテゴリで真の需要の上位（品の数だけ）の和
+    top = sum(np.sort(w.d[:, k])[::-1][: w.units[w.seller_cat == k].sum()].sum() for k in range(sc.n_cat))
+    assert metrics(w, a)["m2"] == pytest.approx(top)
+    assert metric_optima(w)["m2"] == pytest.approx(top)
+
+
+def test_mixed_tokens_nested_and_endpoints():
+    from sim.need_cat import mixed_tokens
+    w = make_world(CatScenario(), 6)
+    full = tokens(w, "concentrate")
+    assert np.allclose(mixed_tokens(w, 6, 1.0), full) and np.allclose(mixed_tokens(w, 6, 0.0), 0)
+    a, b = mixed_tokens(w, 6, 0.25), mixed_tokens(w, 6, 0.5)
+    assert ((a > 0) <= (b > 0)).all() and int((a.sum(1) > 0).sum()) == 30
+
+
+def test_resid_calibration_matches_plain_coefficients_and_grows_with_noise():
+    from sim.need_cat import calibrate_with_resid
+    c0 = calibrate(CatScenario(sigma=0.3), 7)
+    c1, s1 = calibrate_with_resid(CatScenario(sigma=0.3), 7)
+    _, s0 = calibrate_with_resid(CatScenario(sigma=0.1, p_spike=0.0), 7)
+    assert np.allclose(c0, c1) and s0 < s1
