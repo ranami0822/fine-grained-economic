@@ -127,3 +127,11 @@ def test_declared_raw_equals_truth_without_noise():
     sc = CatScenario(sigma=0.0)
     w = make_world(sc, 9)
     assert np.allclose(declared_raw(w, sc, 9), np.clip(w.d, 0.05, 1))
+
+
+def test_noisy_fit_zero_is_identity_and_noise_changes_only_allocation_input():
+    from sim.need_cat import noisy_fit_world
+    w = make_world(CatScenario(), 10)
+    assert np.allclose(noisy_fit_world(w, 10, 0.0).f, w.f)
+    wn = noisy_fit_world(w, 10, 0.5)
+    assert not np.allclose(wn.f, w.f) and np.allclose(wn.d, w.d) and (wn.f >= 0).all() and (wn.f <= 1).all()

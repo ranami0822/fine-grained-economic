@@ -336,6 +336,38 @@ def run_j2b(seeds: list[int]) -> list[dict]:
     return rows
 
 
+FITNOISE_STREAM = 46
+J1C_SIGMA_F = (0.0, 0.1, 0.2, 0.3, 0.5, 0.8, 1.2)
+
+
+def noisy_fit_world(world: CatWorld, seed: int, sigma_f: float) -> CatWorld:
+    """plan.md J-2c：仕組みが使う合い具合 f̂ = clip(f + σ_f·z, 0, 1)（乱数列 46）。配る計算だけに使い、評価は真の f。"""
+    from dataclasses import replace
+    z = np.random.default_rng([seed, FITNOISE_STREAM]).standard_normal(size=world.f.shape)
+    return replace(world, f=np.clip(world.f + sigma_f * z, 0.0, 1.0))
+
+
+def run_j1c(seeds: list[int]) -> list[dict]:
+    rows = []
+    sc = CatScenario(sigma=0.3, p_spike=0.2)
+    for sd in seeds:
+        w = make_world(sc, sd)
+        coef, s_res = calibrate_with_resid(sc, sd)
+        dhat = infer(w, coef)
+        need_v1 = boosted(dhat, tokens(w, "concentrate"), 1.5 * s_res)
+        opt = metric_optima(w)
+        mf = metrics(w, fcfs(w, sd))
+        for sf in J1C_SIGMA_F:
+            wn = noisy_fit_world(w, sd, sf)
+            base = {"exp": "j1c", "n_buyers": sc.n_buyers, "K": sc.n_cat, "s": sc.scarcity, "sigma": sc.sigma,
+                    "p_spike": sc.p_spike, "seed": sd, "sigma_f": sf}
+            for name, m in (("fcfs", mf), ("infer_only", metrics(w, allocate(wn, dhat))),
+                            ("v1_concentrate", metrics(w, allocate(wn, need_v1)))):
+                rows.append({**base, "strategy": name, "beta": 1.5 * s_res if name.startswith("v1") else 0.0,
+                             **{f"share_{k}": m[k] / opt[k] for k in ("m1", "m2", "m3")}})
+    return rows
+
+
 def summarize_j(d, by: list[str]):
     """J の表：share_m1〜m3 の平均と、同じ seed・条件の推し量りだけとの差（m1、ポイント）と 95% t 区間。"""
     import pandas as pd
@@ -385,8 +417,20 @@ def main(argv=None):
     ap.add_argument("--out")
     ap.add_argument("--summarize")
     ap.add_argument("--md")
-    ap.add_argument("--exp", default="i", choices=["i", "j1", "j2", "j2b"])
+    ap.add_argument("--exp", default="i", choices=["i", "j1", "j2", "j2b", "j1c"])
     a = ap.parse_args(argv)
+    if a.summarize and a.exp == "j1c":
+        import pandas as pd
+        d = pd.read_csv(a.summarize)
+        t = d.groupby(["sigma_f", "strategy"])[["share_m1", "share_m2", "share_m3"]].mean().reset_index()
+        text = (f"# plan.md J-2c：合い具合の推し量りの誤差\n\nコマンド：`python -m sim.need_cat --exp j1c --summarize {a.summarize}"
+                + (f" --md {a.md}" if a.md else "") + "`\n\nK=4・s=0.3・σ=0.3・急 0.2・n=120、seed 0〜19。先着順は真の f で選ぶ。\n\n"
+                + _md(t.pivot_table(index="sigma_f", columns="strategy", values=["share_m1", "share_m2", "share_m3"]).reset_index())
+                + "\n")
+        if a.md:
+            Path(a.md).write_text(text, encoding="utf-8")
+        print(text)
+        return
     if a.summarize and a.exp == "j2b":
         import pandas as pd
         d = pd.read_csv(a.summarize)
@@ -438,7 +482,7 @@ def main(argv=None):
         print(text)
         return
     import csv, subprocess
-    rows = {"i": run, "j1": run_j1, "j2": run_j2, "j2b": run_j2b}[a.exp](list(range(a.seeds)))
+    rows = {"i": run, "j1": run_j1, "j2": run_j2, "j2b": run_j2b, "j1c": run_j1c}[a.exp](list(range(a.seeds)))
     commit = subprocess.run(["git", "rev-parse", "HEAD"], capture_output=True, text=True).stdout.strip()
     Path(a.out).parent.mkdir(parents=True, exist_ok=True)
     with open(a.out, "w", newline="", encoding="utf-8") as fh:
