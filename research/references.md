@@ -92,10 +92,10 @@
 | R67 | 申告に依る累進の古典（申告の誘因の枠） | An Exploration in the Theory of Optimum Income Taxation — Mirrlees（1971） | verified（2026-12-07） | 未読 | 10.2307/2296779 |
 
 ### 需要トークン・人工通貨の文献候補（2026-12-09、`stage2-liars/discussion-2026-12-09.md` で記憶から挙げたもの）
-reference-lookup で照合しようとしたが、照合サービスが混んでいて応答が無かった（429・時間切れ）。**実在は未確認**。本文では使わない。
+reference-lookup は混んでいて応答が無かった（429・時間切れ。2026-12-09 に 2 回）。代わりにウェブ検索で出版社・RePEc・arXiv の記録を確かめた（2026-12-09）。**本文は読んでいない。要旨（出版社・RePEc の記録）だけ見た**。内容に基づく主張は、要旨の範囲を超えて本文で使わない。新規性の主張の根拠にもしない。
 | # | この研究での用途（候補） | 題名・著者・年（記憶から） | 実在確認 | 読了 |
 |---|---|---|---|---|
-| R68 | 人工通貨による擬似市場の割当 | The Efficient Allocation of Individuals to Positions — Hylland, Zeckhauser（1979） | 未確認 | 未読 |
-| R69 | 等しい予算からの近似的な競争均衡 | The Combinatorial Assignment Problem: Approximate Competitive Equilibrium from Equal Incomes — Budish（2011） | 未確認 | 未読 |
-| R70 | 申告の束ね（回数の上限） | Overcoming Incentive Constraints by Linking Decisions — Jackson, Sonnenschein（2007） | 未確認 | 未読 |
-| — | カルマ型のトークン | 題名・著者を特定していない | 未確認 | 未読 |
+| R68 | 人工通貨による擬似市場の割当 | The Efficient Allocation of Individuals to Positions — Hylland, Zeckhauser（1979）、J. Political Economy 87(2):293–314、DOI 10.1086/260757 | verified（Web：https://econpapers.repec.org/RePEc:ucp:jpolec:v:87:y:1979:i:2:p:293-314） | 未読（要旨のみ） |
+| R69 | 等しい予算からの近似的な競争均衡 | The Combinatorial Assignment Problem: Approximate Competitive Equilibrium from Equal Incomes — Budish（2011）、J. Political Economy 119(6):1061–1103、DOI 10.1086/664613 | verified（Web：https://www.journals.uchicago.edu/doi/10.1086/664613） | 未読（要旨のみ） |
+| R70 | 申告の束ね（回数の上限） | Overcoming Incentive Constraints by Linking Decisions — Jackson, Sonnenschein（2007）、Econometrica 75(1):241–257。訂正のコメント Ball, Jackson, Kattwinkel（2022、Econometrica 90(4)） | verified（Web：https://ideas.repec.org/a/ecm/emetrp/v75y2007i1p241-257.html） | 未読（要旨のみ） |
+| R71 | カルマ型のトークン（繰り返しの割当の人工通貨） | Dynamic Resource Allocation with Karma: An Experimental Study — Elokda ほか（arXiv 2404.02687、2024） | partial（Web：https://arxiv.org/abs/2404.02687。題名と arXiv の記録は確認、著者の並びは未確認） | 未読 |
